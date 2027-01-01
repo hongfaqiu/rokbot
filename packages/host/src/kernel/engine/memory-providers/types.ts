@@ -40,7 +40,7 @@ export interface ExternalMemoryProviderAdapter {
     scope: 'agent' | 'user';
     items: ExternalMemoryRetainItem[];
     signal?: AbortSignal;
-  }): Promise<{ ok: boolean; written: number }>;
+  }): Promise<{ ok: boolean; written: number; statusCode?: number; error?: string }>;
   prefetch?(params: {
     userId: string;
     agentId: string;

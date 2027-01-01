@@ -49,6 +49,7 @@ export async function safeJsonRequest(params: {
   body?: unknown;
   timeoutMs?: number;
   allowLocalhost: boolean;
+  allowPrivateNetworks?: boolean;
   signal?: AbortSignal;
   fetchImpl?: FetchFn;
   lookupFn?: DnsLookupFn;
@@ -56,14 +57,15 @@ export async function safeJsonRequest(params: {
   const activeFetch = params.fetchImpl ?? globalThis.fetch;
   const isCustomOrMockedFetch = activeFetch !== NATIVE_FETCH && activeFetch !== globalThis.fetch;
   const isMockedDns = dns.lookup !== NATIVE_DNS_LOOKUP;
-  assertSafeEndpointUrlSync(params.url, params.allowLocalhost);
+  const allowPrivate = Boolean(params.allowPrivateNetworks);
+  assertSafeEndpointUrlSync(params.url, params.allowLocalhost, allowPrivate);
 
   let addresses: LookupAddress[] = [];
   if (!isCustomOrMockedFetch || params.lookupFn || isMockedDns) {
-    addresses = (await assertSafeFetchAddresses(params.url, params.allowLocalhost, params.lookupFn)).addresses;
+    addresses = (await assertSafeFetchAddresses(params.url, params.allowLocalhost, params.lookupFn, allowPrivate)).addresses;
   } else {
     try {
-      addresses = (await assertSafeFetchAddresses(params.url, params.allowLocalhost)).addresses;
+      addresses = (await assertSafeFetchAddresses(params.url, params.allowLocalhost, undefined, allowPrivate)).addresses;
     } catch (err) {
       if (!isDnsResolutionError(err)) throw err;
     }

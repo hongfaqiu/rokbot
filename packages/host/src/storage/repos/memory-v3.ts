@@ -699,6 +699,7 @@ export function getMemoryConfigRaw(self: MemoryStore): RawMemoryConfig {
       namespace: '',
       timeoutMs: 15000,
       allowLocalhost: true,
+      allowPrivateNetworks: false,
       headers: {},
       pluginId: '',
       mcpConnectorId: '',
@@ -791,6 +792,7 @@ export function getMemoryConfigRaw(self: MemoryStore): RawMemoryConfig {
       namespace: typeof ext.namespace === 'string' ? ext.namespace.trim() : '',
       timeoutMs: Math.max(2000, Math.min(30000, Math.round(Number(ext.timeoutMs ?? 15000) || 15000))),
       allowLocalhost: ext.allowLocalhost !== undefined ? Boolean(ext.allowLocalhost) : true,
+      allowPrivateNetworks: ext.allowPrivateNetworks !== undefined ? Boolean(ext.allowPrivateNetworks) : false,
       headers: ext.headers && typeof ext.headers === 'object' ? { ...ext.headers } : {},
       pluginId: typeof ext.pluginId === 'string' ? ext.pluginId.trim() : '',
       mcpConnectorId: typeof ext.mcpConnectorId === 'string' ? ext.mcpConnectorId.trim() : '',
@@ -844,6 +846,7 @@ export function getMemoryConfigPublic(self: MemoryStore): MemoryExtractionSettin
       namespace: raw.externalProvider.namespace,
       timeoutMs: raw.externalProvider.timeoutMs,
       allowLocalhost: raw.externalProvider.allowLocalhost,
+      allowPrivateNetworks: raw.externalProvider.allowPrivateNetworks,
       headers: raw.externalProvider.headers,
       pluginId: raw.externalProvider.pluginId,
       mcpConnectorId: raw.externalProvider.mcpConnectorId,
@@ -901,6 +904,7 @@ export function saveMemoryConfig(self: MemoryStore, patch: {
       namespace?: string;
       timeoutMs?: number;
       allowLocalhost?: boolean;
+      allowPrivateNetworks?: boolean;
       headers?: Record<string, string>;
       pluginId?: string;
       mcpConnectorId?: string;
@@ -958,6 +962,7 @@ export function saveMemoryConfig(self: MemoryStore, patch: {
       namespace: extPatch?.namespace !== undefined ? extPatch.namespace.trim() : cur.externalProvider.namespace,
       timeoutMs: clampFiniteInt(extPatch?.timeoutMs, 2000, 30000, cur.externalProvider.timeoutMs),
       allowLocalhost: extPatch?.allowLocalhost ?? cur.externalProvider.allowLocalhost,
+      allowPrivateNetworks: extPatch?.allowPrivateNetworks ?? cur.externalProvider.allowPrivateNetworks,
       headers: extPatch?.headers !== undefined ? { ...extPatch.headers } : cur.externalProvider.headers,
       pluginId: extPatch?.pluginId !== undefined ? extPatch.pluginId.trim() : cur.externalProvider.pluginId,
       mcpConnectorId: extPatch?.mcpConnectorId !== undefined ? extPatch.mcpConnectorId.trim() : cur.externalProvider.mcpConnectorId,

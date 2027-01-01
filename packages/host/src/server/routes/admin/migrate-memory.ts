@@ -501,12 +501,14 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
       if (extProvider !== undefined && !validProviders.has(extProvider)) {
         throw badRequest(`invalid external memory provider: ${extProvider}`);
       }
-      const curAllowLocalhost = deps.db.getMemoryConfigPublic().externalProvider.allowLocalhost;
+      const curExt = deps.db.getMemoryConfigPublic().externalProvider;
       const effectiveAllowLocalhost =
-        typeof extRaw?.allowLocalhost === 'boolean' ? extRaw.allowLocalhost : curAllowLocalhost;
+        typeof extRaw?.allowLocalhost === 'boolean' ? extRaw.allowLocalhost : curExt.allowLocalhost;
+      const effectiveAllowPrivateNetworks =
+        typeof extRaw?.allowPrivateNetworks === 'boolean' ? extRaw.allowPrivateNetworks : curExt.allowPrivateNetworks;
       if (extRaw?.baseUrl && typeof extRaw.baseUrl === 'string' && extRaw.baseUrl.trim()) {
         try {
-          assertSafeEndpointUrlSync(extRaw.baseUrl.trim(), effectiveAllowLocalhost);
+          assertSafeEndpointUrlSync(extRaw.baseUrl.trim(), effectiveAllowLocalhost, effectiveAllowPrivateNetworks);
         } catch (err) {
           throw badRequest(
             err instanceof Error ? `invalid external memory provider baseUrl: ${err.message}` : 'invalid external memory provider baseUrl',
@@ -530,7 +532,7 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
           }
           if (ep.includes('://') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(ep)) {
             try {
-              assertSafeEndpointUrlSync(ep, effectiveAllowLocalhost);
+              assertSafeEndpointUrlSync(ep, effectiveAllowLocalhost, effectiveAllowPrivateNetworks);
             } catch (err) {
               throw badRequest(
                 err instanceof Error
@@ -601,6 +603,7 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
                 ...(typeof extRaw.namespace === 'string' ? { namespace: extRaw.namespace } : {}),
                 ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                 ...(typeof extRaw.allowLocalhost === 'boolean' ? { allowLocalhost: extRaw.allowLocalhost } : {}),
+                ...(typeof extRaw.allowPrivateNetworks === 'boolean' ? { allowPrivateNetworks: extRaw.allowPrivateNetworks } : {}),
                 ...(typeof extRaw.pluginId === 'string' ? { pluginId: extRaw.pluginId } : {}),
                 ...(typeof extRaw.mcpConnectorId === 'string' ? { mcpConnectorId: extRaw.mcpConnectorId } : {}),
                 ...(mcpToolsRaw
@@ -678,6 +681,8 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
         namespace: typeof body.namespace === 'string' ? body.namespace : saved.namespace,
         timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : saved.timeoutMs,
         allowLocalhost: typeof body.allowLocalhost === 'boolean' ? body.allowLocalhost : saved.allowLocalhost,
+        allowPrivateNetworks:
+          typeof body.allowPrivateNetworks === 'boolean' ? body.allowPrivateNetworks : saved.allowPrivateNetworks,
         headers: sameOriginAsSaved ? saved.headers : {},
         pluginId: typeof body.pluginId === 'string' ? body.pluginId.trim() : saved.pluginId,
         mcpConnectorId: typeof body.mcpConnectorId === 'string' ? body.mcpConnectorId.trim() : saved.mcpConnectorId,

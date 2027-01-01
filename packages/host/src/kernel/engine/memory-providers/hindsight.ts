@@ -40,9 +40,10 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         url: `${this.baseUrl}/v1/default/banks/${bank}/memories/recall`,
         method: 'POST',
         headers: this.headers(),
-        body: { query: 'ping', limit: 1 },
+        body: { query: 'ping', budget: 'low', max_tokens: 128 },
         timeoutMs: this.config.timeoutMs,
         allowLocalhost: this.config.allowLocalhost,
+        allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal,
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
@@ -62,18 +63,27 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
     }
   }
 
-  async recall(params: Parameters<ExternalMemoryProviderAdapter['recall']>[0]): Promise<ExternalMemoryHit[]> {
+  private async runRecallRequest(
+    params: Parameters<ExternalMemoryProviderAdapter['recall']>[0],
+    opts?: { isPrefetch?: boolean },
+  ): Promise<ExternalMemoryHit[]> {
     const effScope = effectiveScopeForQuery(params.scope, this.config.scopePolicy);
     if (!effScope) return [];
+    const limit = Number.isFinite(params.limit) ? Math.max(1, Math.floor(params.limit)) : 8;
+    const budget = opts?.isPrefetch ? 'low' : limit <= 4 ? 'low' : 'mid';
+    const maxTokens = opts?.isPrefetch
+      ? Math.min(1024, Math.max(256, limit * 160))
+      : Math.min(4096, Math.max(256, limit * 256));
     try {
       const runRecall = async (peerScope: 'agent' | 'user', rawId: string): Promise<ExternalMemoryHit[]> => {
         const res = await safeJsonRequest({
           url: `${this.baseUrl}/v1/default/banks/${this.bankFor(peerScope, rawId)}/memories/recall`,
           method: 'POST',
           headers: this.headers(),
-          body: { query: params.query, limit: params.limit },
+          body: { query: params.query, budget, max_tokens: maxTokens },
           timeoutMs: this.config.timeoutMs,
           allowLocalhost: this.config.allowLocalhost,
+          allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
           signal: params.signal,
           fetchImpl: this.fetchImpl,
           lookupFn: this.lookupFn,
@@ -86,14 +96,14 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
             : Array.isArray((res.data as { memories?: unknown[] } | null)?.memories)
               ? (res.data as { memories: unknown[] }).memories
               : [];
-        return extractHitsFromArray(arr, this.kind, params.limit, { scope: peerScope });
+        return extractHitsFromArray(arr, this.kind, limit, { scope: peerScope }).slice(0, limit);
       };
       if (effScope === 'all') {
         const [uHits, aHits] = await Promise.all([
           runRecall('user', params.userId),
           runRecall('agent', params.agentId),
         ]);
-        return mergeScopedHits(aHits, uHits, params.limit);
+        return mergeScopedHits(aHits, uHits, limit).slice(0, limit);
       }
       return await runRecall(effScope, effScope === 'agent' ? params.agentId : params.userId);
     } catch {
@@ -101,8 +111,12 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
     }
   }
 
+  async recall(params: Parameters<ExternalMemoryProviderAdapter['recall']>[0]): Promise<ExternalMemoryHit[]> {
+    return this.runRecallRequest(params, { isPrefetch: false });
+  }
+
   async prefetch(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['prefetch']>>[0]) {
-    return this.recall(params);
+    return this.runRecallRequest(params, { isPrefetch: true });
   }
 
   async retain(params: Parameters<ExternalMemoryProviderAdapter['retain']>[0]) {
@@ -116,26 +130,40 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         method: 'POST',
         headers: this.headers(),
         body: {
-          items: params.items.map((it) => ({
-            content: it.content,
-            context: it.category,
-            metadata: {
-              source: 'rokbot',
-              scope: params.scope,
-              ...(it.title ? { title: it.title } : {}),
-              ...(it.tags?.length ? { tags: it.tags } : {}),
-            },
-          })),
+          items: params.items.map((it) => {
+            const tags = Array.isArray(it.tags)
+              ? it.tags.map((t) => String(t).trim()).filter(Boolean)
+              : [];
+            return {
+              content: it.content,
+              context: it.category,
+              ...(tags.length > 0 ? { tags } : {}),
+              metadata: {
+                source: 'rokbot',
+                scope: params.scope,
+                ...(it.title ? { title: it.title } : {}),
+              },
+            };
+          }),
         },
         timeoutMs: this.config.timeoutMs,
         allowLocalhost: this.config.allowLocalhost,
+        allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
       });
-      return { ok: res.ok, written: res.ok ? params.items.length : 0 };
-    } catch {
-      return { ok: false, written: 0 };
+      return {
+        ok: res.ok,
+        written: res.ok ? params.items.length : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        written: 0,
+        error: err instanceof Error ? err.name : 'unknown_error',
+      };
     }
   }
 
@@ -150,6 +178,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         headers: this.headers(),
         timeoutMs: this.config.timeoutMs,
         allowLocalhost: this.config.allowLocalhost,
+        allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,

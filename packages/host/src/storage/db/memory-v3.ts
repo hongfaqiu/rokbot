@@ -146,6 +146,7 @@ export const memoryV3Methods = {
       namespace?: string;
       timeoutMs?: number;
       allowLocalhost?: boolean;
+      allowPrivateNetworks?: boolean;
       headers?: Record<string, string>;
       pluginId?: string;
       mcpConnectorId?: string;

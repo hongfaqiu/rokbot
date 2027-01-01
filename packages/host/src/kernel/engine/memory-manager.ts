@@ -85,6 +85,7 @@ export class MemoryRuntimeManager {
         cfg.namespace,
         cfg.timeoutMs,
         cfg.allowLocalhost,
+        cfg.allowPrivateNetworks,
         cfg.headers,
         cfg.pluginId,
         cfg.mcpConnectorId,
@@ -423,8 +424,19 @@ export class MemoryRuntimeManager {
         items: scrubbedItems,
       });
       this.recordOutcome(cfg, res.ok);
-    } catch {
+      if (!res.ok) {
+        const breakerOpen = this.isBreakerOpen(cfg);
+        console.warn(
+          `[rokbot-memory] external retain failed (provider=${cfg.provider}, scope=${params.scope}, agentId=${params.agentId}, items=${scrubbedItems.length}${res.statusCode !== undefined ? `, status=${res.statusCode}` : ''}${res.error ? `, error=${res.error}` : ''}${breakerOpen ? ', breaker=open' : ''})`,
+        );
+      }
+    } catch (err) {
       this.recordOutcome(cfg, false);
+      const errTag = (err as { code?: string; name?: string })?.code ?? (err instanceof Error ? err.name : 'unknown_error');
+      const breakerOpen = this.isBreakerOpen(cfg);
+      console.warn(
+        `[rokbot-memory] external retain error (provider=${cfg.provider}, scope=${params.scope}, agentId=${params.agentId}, items=${scrubbedItems.length}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
+      );
     }
   }
 
