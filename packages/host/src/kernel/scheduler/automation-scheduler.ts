@@ -449,6 +449,7 @@ export class AutomationScheduler {
             startedAtMs: now,
             settled: false,
           };
+          const ownerMeta = this.resolveRunOwner(agentId);
           const runContext: AutomationRunContext = {
             runId,
             automationId: id,
@@ -467,6 +468,7 @@ export class AutomationScheduler {
                 return [];
               }
             })(),
+            ...ownerMeta,
           };
           this.registerInFlightRun(run);
           let triggerPromise: Promise<string | void>;
@@ -503,6 +505,14 @@ export class AutomationScheduler {
 
   listAll(ownerUserId?: string, opts?: { includePlugin?: boolean }) {
     return listAllAutomations(this.db, ownerUserId, opts).map((r) => this.mapAutomation(r));
+  }
+
+  private resolveRunOwner(agentId: string): { ownerUserId?: string; ownerRole?: 'admin' | 'member' } {
+    const agent = this.db.getAgentRecord?.(agentId);
+    if (!agent?.ownerUserId) return {};
+    const user = this.db.getUserById?.(agent.ownerUserId);
+    const ownerRole: 'admin' | 'member' = user?.role === 'admin' ? 'admin' : 'member';
+    return { ownerUserId: agent.ownerUserId, ownerRole };
   }
 
   private ensureInboundWebhookRow(agentId: string, automationId: string, name: string): { id: string; secret: string } {
@@ -673,6 +683,7 @@ export class AutomationScheduler {
             : trig === 'event'
               ? 'event'
               : 'manual';
+      const ownerMeta = this.resolveRunOwner(agentId);
       const runContext: AutomationRunContext = {
         runId,
         automationId,
@@ -684,6 +695,7 @@ export class AutomationScheduler {
         ...(Array.isArray(auto.extraAllowedTools) && auto.extraAllowedTools.length > 0
           ? { extraAllowedTools: auto.extraAllowedTools }
           : {}),
+        ...ownerMeta,
       };
       this.registerInFlightRun(run);
       let triggerPromise: Promise<string | void>;

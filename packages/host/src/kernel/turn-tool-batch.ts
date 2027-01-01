@@ -1040,15 +1040,52 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
             });
           }
         } else if (unattendedPolicy === 'allow-all') {
-          review = { ...review, required: false };
-          deps.connectors?.recordAudit({
-            agentId: speaker.id,
-            requestId,
-            toolName: tc.name,
-            command: JSON.stringify(tc.arguments),
-            decision: 'allow',
-            reason: `Allowed by routine unattendedPolicy (allow-all: ${automationRun.automationName})`,
-          });
+          const ownerRole: 'admin' | 'member' =
+            automationRun.ownerRole === 'admin' || automationRun.ownerRole === 'member'
+              ? automationRun.ownerRole
+              : deps.db.getUserById(automationRun.ownerUserId ?? userId)?.role === 'admin'
+                ? 'admin'
+                : 'member';
+          if (ownerRole === 'admin') {
+            review = { ...review, required: false };
+            deps.connectors?.recordAudit({
+              agentId: speaker.id,
+              requestId,
+              toolName: tc.name,
+              command: JSON.stringify(tc.arguments),
+              decision: 'allow',
+              reason: `Allowed by admin routine unattendedPolicy (allow-all: ${automationRun.automationName})`,
+            });
+          } else {
+            const exclusion = stepTools.getMemberAllowAllExclusion
+              ? stepTools.getMemberAllowAllExclusion(tc)
+              : 'privileged or shared tool';
+            if (!exclusion) {
+              review = { ...review, required: false };
+              deps.connectors?.recordAudit({
+                agentId: speaker.id,
+                requestId,
+                toolName: tc.name,
+                command: JSON.stringify(tc.arguments),
+                decision: 'allow',
+                reason: `Allowed by owner routine unattendedPolicy (allow-all, personal/standard tools only: ${automationRun.automationName})`,
+              });
+            } else {
+              const baseReason = review.reason ? `${review.reason}. ` : '';
+              review = {
+                ...review,
+                reason: `${baseReason}Routine uses owner allow-all (personal & standard tools only); ${exclusion} still requires manual confirmation.`,
+              };
+              deps.connectors?.recordAudit({
+                agentId: speaker.id,
+                requestId,
+                toolName: tc.name,
+                command: JSON.stringify(tc.arguments),
+                decision: 'ask',
+                reason: `Not auto-allowed by owner routine unattendedPolicy (allow-all, personal/standard tools only; ${exclusion}: ${automationRun.automationName})`,
+              });
+            }
+          }
         }
       }
       const isReadOnlyBoxGui =

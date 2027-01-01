@@ -4,7 +4,10 @@ import { handleConnectorRoutes } from '../../../connectors/routes.js';
 import { getPluginEngine, redactPluginConfig } from '../../../plugins/engine.js';
 import { parseSkillEvalJson } from '../../../kernel/skill-eval.js';
 import { AUTOMATION_UNATTENDED_POLICIES, isValidCron, type AutomationUnattendedPolicy } from '../../../kernel/scheduler.js';
-import { normalizeExtraAllowedTools } from '../../../kernel/tools/role-policy.js';
+import {
+  findDisallowedExtraAllowedToolsForRole,
+  normalizeExtraAllowedTools,
+} from '../../../kernel/tools/role-policy.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
 import { uuid } from '../../../util/ids.js';
 import { handleFederationLocalRoutes } from '../../federation.js';
@@ -14,13 +17,10 @@ import { buildUserProfilePayload, mapCanvasRow, skillEvalLimiter, type LocalRout
 
 const inFlightSkillEvals = new Set<string>();
 
-function parseHttpUnattendedPolicy(raw: unknown, role: 'admin' | 'member'): AutomationUnattendedPolicy | undefined {
+function parseHttpUnattendedPolicy(raw: unknown): AutomationUnattendedPolicy | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
   if (typeof raw !== 'string' || !AUTOMATION_UNATTENDED_POLICIES.includes(raw as AutomationUnattendedPolicy)) {
     throw badRequest('unattendedPolicy must be ask, allow-read-only, allow-all, or skip');
-  }
-  if (raw === 'allow-all' && role !== 'admin') {
-    throw forbidden('admin permission required for unattendedPolicy=allow-all');
   }
   return raw as AutomationUnattendedPolicy;
 }
@@ -29,8 +29,9 @@ function parseHttpExtraAllowedTools(raw: unknown, role: 'admin' | 'member'): str
   if (raw === undefined || raw === null) return undefined;
   if (!Array.isArray(raw)) throw badRequest('extraAllowedTools must be an array of tool names');
   const normalized = normalizeExtraAllowedTools(raw);
-  if (normalized.length > 0 && role !== 'admin') {
-    throw forbidden('admin permission required for extraAllowedTools');
+  const disallowed = findDisallowedExtraAllowedToolsForRole(normalized, role);
+  if (disallowed.length > 0) {
+    throw forbidden(`admin permission required for extraAllowedTools: ${disallowed.join(', ')}`);
   }
   return normalized;
 }
@@ -382,7 +383,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
     const prompt = String(body.prompt ?? '').trim();
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) throw badRequest('invalid cron expression');
     if (!prompt) throw badRequest('prompt is required');
-    const unattendedPolicy = parseHttpUnattendedPolicy(body.unattendedPolicy, auth.user.role);
+    const unattendedPolicy = parseHttpUnattendedPolicy(body.unattendedPolicy);
     const extraAllowedTools = parseHttpExtraAllowedTools(body.extraAllowedTools, auth.user.role);
     const created = deps.scheduler.createAutomation(agentId, {
       name,
@@ -472,7 +473,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
       if ((triggerType === undefined || triggerType === 'cron') && typeof cron === 'string' && cron.trim().length > 0 && !isValidCron(cron)) {
         throw badRequest('invalid cron expression');
       }
-      const unattendedPolicy = parseHttpUnattendedPolicy(body.unattendedPolicy, auth.user.role);
+      const unattendedPolicy = parseHttpUnattendedPolicy(body.unattendedPolicy);
       const extraAllowedTools = parseHttpExtraAllowedTools(body.extraAllowedTools, auth.user.role);
       const updated = deps.scheduler.updateAutomation(row.agent_id, autoId, {
         name: typeof body.name === 'string' ? body.name : undefined,

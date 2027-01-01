@@ -2882,12 +2882,12 @@ private struct RoutineDetailView: View {
                             Image(systemName: unattendedPolicy == .allowAll ? "exclamationmark.triangle.fill" : "checkmark.shield")
                                 .font(.system(size: 15))
                                 .foregroundStyle(unattendedPolicy == .allowAll ? p.warning : p.blueAccent)
-                            Text(unattendedPolicy.label(isChinese: L10n.isChinese))
+                            Text(unattendedPolicy.label(isChinese: L10n.isChinese, isAdmin: isAdminRole))
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(p.textPrimary)
                             Spacer()
                         }
-                        Text(unattendedPolicy.descriptionText(isChinese: L10n.isChinese))
+                        Text(unattendedPolicy.descriptionText(isChinese: L10n.isChinese, isAdmin: isAdminRole))
                             .font(.system(size: 13))
                             .foregroundStyle(p.textSecondary)
                         if unattendedPolicy == .allowAll {
@@ -2896,12 +2896,9 @@ private struct RoutineDetailView: View {
                                     .font(.system(size: 13))
                                     .foregroundStyle(p.warning)
                                     .padding(.top, 2)
-                                Text(L10n.t(
-                                    "高危选项：运行期间将自动放行全部需审批操作（仅管理员可配置）。",
-                                    "High risk: automatically approves all gated actions during unattended runs (admin-only)."
-                                ))
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.textPrimary)
+                                Text(RoutineUnattendedPolicy.riskWarning(isAdmin: isAdminRole, isChinese: L10n.isChinese))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.textPrimary)
                             }
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3613,34 +3610,20 @@ private struct RoutineEditorSheet: View {
                 }
 
                 Section(L10n.t("无人值守审批策略", "Unattended Approval Policy")) {
-                    if !isAdmin && unattendedPolicy == .allowAll {
-                        HStack {
-                            Text(L10n.t("当前策略", "Current Policy"))
-                            Spacer()
-                            Text(RoutineUnattendedPolicy.allowAll.label(isChinese: L10n.isChinese))
-                                .foregroundStyle(p.warning)
-                                .font(.callout)
+                    Picker(
+                        L10n.t("审批策略", "Policy"),
+                        selection: Binding(
+                            get: { unattendedPolicy },
+                            set: { unattendedPolicy = $0 }
+                        )
+                    ) {
+                        ForEach(RoutineUnattendedPolicy.availablePolicies(isAdmin: isAdmin), id: \.self) { option in
+                            Text(option.label(isChinese: L10n.isChinese, isAdmin: isAdmin)).tag(option)
                         }
-                        Button(L10n.t("切换为安全策略（ask）", "Switch to ask")) {
-                            unattendedPolicy = .ask
-                        }
-                        .font(.callout)
-                    } else {
-                        Picker(
-                            L10n.t("审批策略", "Policy"),
-                            selection: Binding(
-                                get: { unattendedPolicy },
-                                set: { unattendedPolicy = $0 }
-                            )
-                        ) {
-                            ForEach(RoutineUnattendedPolicy.availablePolicies(isAdmin: isAdmin), id: \.self) { option in
-                                Text(option.label(isChinese: L10n.isChinese)).tag(option)
-                            }
-                        }
-                        .pickerStyle(.menu)
                     }
+                    .pickerStyle(.menu)
 
-                    Text(unattendedPolicy.descriptionText(isChinese: L10n.isChinese))
+                    Text(unattendedPolicy.descriptionText(isChinese: L10n.isChinese, isAdmin: isAdmin))
                         .font(.caption)
                         .foregroundStyle(p.textSecondary)
 
@@ -3749,7 +3732,7 @@ private struct RoutineEditorSheet: View {
             ? RoutineScheduleFormatter.normalizeMacro(baseCron)
             : ""
         let effectiveTimeZone = triggerType == "cron" ? selectedTimeZone : nil
-        let policyToSend: String? = (!isAdmin && unattendedPolicy == .allowAll) ? nil : unattendedPolicy.rawValue
+        let policyToSend: String? = unattendedPolicy.rawValue
         Task {
             defer { isSaving = false }
             if let id = existing?["id"]?.text {

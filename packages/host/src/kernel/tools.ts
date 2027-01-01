@@ -184,6 +184,10 @@ export class ToolRunner implements ToolRunnerAccess {
     return autoReview.checkAutoReview(this, agentId, userId, toolName, args, requestId, conversationAgentId);
   }
 
+  getMemberAllowAllExclusion(userId: string, toolName: string): string | null {
+    return autoReview.getMemberAllowAllExclusion(this, userId, toolName);
+  }
+
   recordAlwaysAllow(agentId: string, entryId: string, approvalType: string, actionSignature: string): void {
     autoReview.recordAlwaysAllow(this, agentId, entryId, approvalType, actionSignature);
   }

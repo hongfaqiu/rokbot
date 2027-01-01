@@ -41,6 +41,7 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
   const isReadOnly = (tc: ToolCall) => tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId });
   const isTrustedReadOnly = (tc: ToolCall) => tools.isTrustedReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId });
   const checkAutoReview = (tc: ToolCall) => tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
+  const getMemberAllowAllExclusion = (tc: ToolCall) => tools.getMemberAllowAllExclusion(userId, tc.name);
   const prefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 8, isReadOnly: isTrustedReadOnly });
   let activeModel: { providerId: string; model: string; profileId?: string } | undefined;
 
@@ -75,6 +76,7 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
     isReadOnly,
     isTrustedReadOnly,
     checkAutoReview,
+    getMemberAllowAllExclusion,
     executeApproved,
     setActiveModel(model?: { providerId: string; model: string; profileId?: string }) {
       activeModel = model;

@@ -2,6 +2,10 @@ import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
 import { findCatalogItem } from '../../connectors/catalog.js';
 import type { EnabledToolCatalogEntry } from '../../connectors/manager.js';
+import {
+  isPrivilegedConnectorIdForMember,
+  isPrivilegedKernelToolName,
+} from '../../connectors/manager/permissions.js';
 import { getPluginEngine } from '../../plugins/engine.js';
 import { resolveLocalToolPermission } from '../../storage/db.js';
 import { uuid } from '../../util/ids.js';
@@ -100,6 +104,54 @@ export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolNa
     return desktopPluginMatch.readOnlyHint === true;
   }
   return false;
+}
+
+/**
+ * Returns a human-readable exclusion reason when a tool call must NOT be
+ * auto-approved by a non-admin (`member`) routine's `allow-all` policy.
+ * Returns `null` for the member's own non-privileged connectors/MCP and
+ * standard built-in tools.
+ */
+export function getMemberAllowAllExclusion(
+  runner: ToolRunnerAccess,
+  userId: string,
+  toolName: string,
+): string | null {
+  if (isPrivilegedKernelToolName(toolName) || runner.isCuaToolName(toolName)) {
+    return 'privileged local/sandbox/computer/ACP tool';
+  }
+  if (runner.connectors) {
+    const owner = runner.connectors.findToolOwner(toolName, { userId, role: 'member' });
+    if (owner) {
+      const meta = runner.connectors.getConnectorOwnershipMeta(owner.connector.id);
+      if (
+        isPrivilegedConnectorIdForMember(runner.db, owner.connector.id) ||
+        isPrivilegedKernelToolName(owner.tool.name) ||
+        isPrivilegedKernelToolName(owner.qualifiedName)
+      ) {
+        return 'privileged/host-only connector';
+      }
+      if (!meta.exists || meta.sharedWithMembers || meta.ownerUserId !== userId) {
+        return 'admin-shared connector';
+      }
+      return null;
+    }
+  }
+  const pluginMatch = getPluginEngine(runner.db).findEnabledTool(toolName);
+  if (pluginMatch) {
+    if (pluginMatch.tool.readOnlyHint !== true) {
+      return 'Host global plugin write action';
+    }
+    return null;
+  }
+  const desktopPluginMatch = runner.cuaRelay?.findOnlinePluginTool(toolName, userId, 'member');
+  if (desktopPluginMatch) {
+    if (desktopPluginMatch.readOnlyHint !== true) {
+      return 'desktop plugin write action';
+    }
+    return null;
+  }
+  return null;
 }
 
 function hasGrant(runner: ToolRunnerAccess, agentId: string, sig: string, legacySig = sig) {

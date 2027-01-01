@@ -24,6 +24,8 @@ export interface AutomationRunContext {
   runTimeoutMs: number;
   unattendedPolicy: AutomationUnattendedPolicy;
   extraAllowedTools?: string[];
+  ownerUserId?: string;
+  ownerRole?: 'admin' | 'member';
 }
 
 export interface AutomationTriggerPayloadContext {
