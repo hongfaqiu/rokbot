@@ -343,4 +343,75 @@ class Wave48VoiceMemoRebindAndPerfTest {
         assertEquals(3, rebuiltSources.size)
         assertTrue(rebuiltSources[0].memoKey.contains("/media/m1_final.mp3"))
     }
+
+    @Test
+    fun `loadAndPlay increments loadGeneration once on cold start switch and auto-advance and togglePlay cancels loading`() {
+        VoiceMemoPlaybackEngine.resetForTest()
+        try {
+            val emptyRef1 = AttachmentRef(kind = "audio", fileName = "empty-1.mp3", durationMs = 3000L)
+            val emptyRef2 = AttachmentRef(kind = "audio", fileName = "empty-2.mp3", durationMs = 3000L)
+            val key1 = buildVoiceMemoKey("bot-1", emptyRef1, null, 3000L, entryId = "e1")
+            val key2 = buildVoiceMemoKey("bot-1", emptyRef2, null, 3000L, entryId = "e2")
+            val src1 = VoiceMemoSource(
+                memoKey = key1,
+                agentId = "bot-1",
+                entryId = "e1",
+                ref = emptyRef1,
+                isUser = false,
+                transcript = null,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository
+            )
+            val src2 = src1.copy(memoKey = key2, entryId = "e2", ref = emptyRef2)
+
+            // 1. Cold start first click bumps generation once and completes load attempt (no stuck spinner)
+            val gen0 = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
+            VoiceMemoPlaybackEngine.togglePlay(context, src1)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(gen0 + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+            assertEquals(src1.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+            assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
+            assertEquals("Unable to load audio", VoiceMemoPlaybackEngine.state.value.loadError)
+
+            // 2. Switching to another voice memo bumps generation once and settles cleanly
+            val gen1 = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
+            VoiceMemoPlaybackEngine.togglePlay(context, src2)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(gen1 + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+            assertEquals(src2.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+            assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
+            assertEquals("Unable to load audio", VoiceMemoPlaybackEngine.state.value.loadError)
+
+            // 3. Auto-advance to next memo bumps generation once and settles cleanly
+            VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(src1, src2))
+            AudioBubbleCoordinator.updatePlaylistOrder(
+                agentId = "bot-1",
+                orderedMemos = listOf(src1.memoKey to "e1", src2.memoKey to "e2")
+            )
+            AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+            AudioBubbleCoordinator.activate(src1.memoKey)
+            val gen2 = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
+            assertTrue(AudioBubbleCoordinator.onPlaybackEnded(src1.memoKey))
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(gen2 + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+            assertEquals(src2.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+            assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
+            assertEquals("Unable to load audio", VoiceMemoPlaybackEngine.state.value.loadError)
+
+            // 4. Tapping the active memo while loading cancels loading cleanly and bumps generation
+            val loadGen = VoiceMemoPlaybackEngine.prepareActiveSlot(
+                src1,
+                waiting = false,
+                loading = true,
+                bumpGeneration = true
+            )
+            assertTrue(VoiceMemoPlaybackEngine.state.value.isLoading)
+            VoiceMemoPlaybackEngine.togglePlay(context, src1)
+            assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
+            assertEquals(loadGen + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+        } finally {
+            VoiceMemoPlaybackEngine.resetForTest()
+        }
+    }
 }
