@@ -82,7 +82,10 @@ describe('Issue #671: Web UI parity (Plugin Studio v3, ACP entry & unattendedPol
     const { unmount } = render(<McpBridgeSettingsPanel />);
     await waitFor(() => expect(screen.getByText('Claude Code (ACP)')).toBeInTheDocument());
     expect(screen.getByTestId('acp-agents-settings-section')).toBeInTheDocument();
-    expect(screen.getByTestId('acp-open-admin-link')).toHaveAttribute('href', '/admin/#/execution');
+    expect(screen.getByTestId('acp-open-admin-link')).toHaveAttribute(
+      'href',
+      'http://127.0.0.1:18990/admin/#/execution',
+    );
     unmount();
 
     // Member account should not see Configure in Admin link

@@ -232,8 +232,14 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
 
       // Switch Watch -> Control ("取得控制权")
       await userEvent.click(screen.getByTestId('computer-take-control-btn'));
-      expect(postMessageMock).toHaveBeenCalledWith({ rokbotVncCmd: 'setViewOnly', value: false }, '*');
-      expect(postMessageMock).toHaveBeenCalledWith({ rokbotVncCmd: 'focus' }, '*');
+      expect(postMessageMock).toHaveBeenCalledWith(
+        { rokbotVncCmd: 'setViewOnly', value: false },
+        'http://127.0.0.1:18990',
+      );
+      expect(postMessageMock).toHaveBeenCalledWith(
+        { rokbotVncCmd: 'focus' },
+        'http://127.0.0.1:18990',
+      );
       expect(modal.dataset.state).toBe('control');
       expect(screen.getByTestId('computer-control-status')).toHaveTextContent('你正在控制');
       expect(screen.getByTestId('computer-stop-control-btn')).toHaveTextContent('停止');
@@ -251,7 +257,7 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
       await userEvent.click(screen.getByTestId('computer-clipboard-send-btn'));
       expect(postMessageMock).toHaveBeenCalledWith(
         { rokbotVncCmd: 'sendClipboard', text: 'hello rokbot' },
-        '*',
+        'http://127.0.0.1:18990',
       );
 
       await userEvent.click(screen.getByTestId('computer-more-btn'));
@@ -259,7 +265,7 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
       await userEvent.click(screen.getByTestId('computer-key-ctrl-c'));
       expect(postMessageMock).toHaveBeenCalledWith(
         expect.objectContaining({ rokbotVncCmd: 'sendKey', key: 'Ctrl+C' }),
-        '*',
+        'http://127.0.0.1:18990',
       );
 
       await userEvent.click(screen.getByTestId('computer-more-btn'));
@@ -271,7 +277,10 @@ describe('VNC resolution & Cloud Computer 1:1 UX', () => {
 
       // Stop Control ("停止") -> returns to Watch mode
       await userEvent.click(screen.getByTestId('computer-stop-control-btn'));
-      expect(postMessageMock).toHaveBeenCalledWith({ rokbotVncCmd: 'setViewOnly', value: true }, '*');
+      expect(postMessageMock).toHaveBeenCalledWith(
+        { rokbotVncCmd: 'setViewOnly', value: true },
+        'http://127.0.0.1:18990',
+      );
       expect(screen.getByTestId('computer-take-control-btn')).toBeInTheDocument();
       expect(screen.queryByTestId('computer-more-btn')).not.toBeInTheDocument();
 
