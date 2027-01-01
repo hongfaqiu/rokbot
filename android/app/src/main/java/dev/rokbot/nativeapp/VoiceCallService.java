@@ -49,6 +49,7 @@ public class VoiceCallService extends Service {
     private boolean lastMuted = false;
     private boolean channelsEnsured = false;
     private volatile boolean screenLockedByBroadcast = false;
+    private volatile boolean stoppedOrDestroyed = false;
     private BroadcastReceiver screenStateReceiver = null;
     private String cachedAvatarKey = null;
     private IconCompat cachedAvatarIcon = null;
@@ -121,6 +122,11 @@ public class VoiceCallService extends Service {
 
     public static void stop(Context context) {
         actionListener = null;
+        VoiceCallService svc = sActiveInstance;
+        if (svc != null) {
+            svc.stoppedOrDestroyed = true;
+            sActiveInstance = null;
+        }
         try {
             context.stopService(new Intent(context, VoiceCallService.class));
         } catch (Throwable ignored) {}
@@ -147,11 +153,17 @@ public class VoiceCallService extends Service {
 
     public static void onAppForegroundChanged(Context context, boolean foreground) {
         VoiceCallService svc = sActiveInstance;
-        if (svc == null) return;
+        if (svc == null || svc.stoppedOrDestroyed) return;
         if (foreground) {
             svc.screenLockedByBroadcast = isDeviceLocked(svc);
         }
-        Runnable refresh = svc::postForegroundNotification;
+        Runnable refresh = () -> {
+            if (!svc.stoppedOrDestroyed) {
+                try {
+                    svc.postForegroundNotification();
+                } catch (Throwable ignored) {}
+            }
+        };
         if (Looper.myLooper() == Looper.getMainLooper()) {
             refresh.run();
         } else {
@@ -162,6 +174,7 @@ public class VoiceCallService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        stoppedOrDestroyed = false;
         sActiveInstance = this;
         screenLockedByBroadcast = isDeviceLocked(this);
         try {
@@ -189,6 +202,7 @@ public class VoiceCallService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        stoppedOrDestroyed = false;
         sActiveInstance = this;
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_END_CALL.equals(action)) {
@@ -238,6 +252,10 @@ public class VoiceCallService extends Service {
     }
 
     private void clearForegroundNotificationAndStop() {
+        stoppedOrDestroyed = true;
+        if (sActiveInstance == this) {
+            sActiveInstance = null;
+        }
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.cancel(NOTIFICATION_ID);
@@ -418,6 +436,7 @@ public class VoiceCallService extends Service {
 
     @Override
     public void onDestroy() {
+        stoppedOrDestroyed = true;
         if (sActiveInstance == this) {
             sActiveInstance = null;
         }
