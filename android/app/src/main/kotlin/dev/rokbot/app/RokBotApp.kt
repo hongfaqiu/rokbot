@@ -647,6 +647,9 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
                 repository.onAppBackground()
             }
         }
+        AppContextHolder.setAgentCompletionPushListener { agentId ->
+            repository.onCompletionPushReceived(agentId)
+        }
         AppContextHolder.init(this)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

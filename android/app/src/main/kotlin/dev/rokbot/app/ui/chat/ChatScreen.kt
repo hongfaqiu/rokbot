@@ -133,9 +133,11 @@ import dev.rokbot.app.data.model.SessionProjectionSubagent
 import dev.rokbot.app.data.model.TranscriptEntry
 import dev.rokbot.app.data.model.VoiceCallNudgeEvent
 import dev.rokbot.app.data.remote.HostEventDecoder
+import dev.rokbot.app.data.remote.StreamConnectionState
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.data.repo.TranscriptNormalizer
+import dev.rokbot.app.data.repo.shouldShowForegroundSyncIndicator
 import dev.rokbot.app.ui.components.*
 import dev.rokbot.app.ui.plugins.PluginActionResultSheet
 import dev.rokbot.app.ui.plugins.PluginSlotHost
@@ -2085,6 +2087,8 @@ fun ChatScreen(
     val homeState by remember(repository, agentId) {
         repository.homeState.distinctUntilChanged { prev, next ->
             prev.isPaired == next.isPaired &&
+                prev.isOffline == next.isOffline &&
+                prev.isForegroundReconnecting == next.isForegroundReconnecting &&
                 prev.connectionState == next.connectionState &&
                 prev.isManualReconnecting == next.isManualReconnecting &&
                 prev.reconnectErrorMessage == next.reconnectErrorMessage &&
@@ -4354,6 +4358,13 @@ fun ChatScreen(
                                 gatewayUrl = gatewayUrl,
                                 otherUnreadCount = otherUnreadCount,
                                 isRunning = isRunning,
+                                isSyncing = shouldShowForegroundSyncIndicator(
+                                    isForegroundReconnecting = homeState.isForegroundReconnecting,
+                                    isOffline = homeState.isOffline,
+                                    isManualReconnecting = homeState.isManualReconnecting,
+                                    reconnectErrorMessage = homeState.reconnectErrorMessage
+                                ),
+                                isStreamConnected = homeState.connectionState == StreamConnectionState.CONNECTED,
                                 headerLivingState = headerLivingState,
                                 taskCapsuleEnabled = taskCapsuleEnabled,
                                 taskProgressSnapshot = taskProgressSnapshot,
@@ -6592,6 +6603,8 @@ private fun ChatTopBar(
     gatewayUrl: String?,
     otherUnreadCount: Int,
     isRunning: Boolean,
+    isSyncing: Boolean = false,
+    isStreamConnected: Boolean = true,
     headerLivingState: BotLivingState = BotLivingState.IDLE,
     taskCapsuleEnabled: Boolean,
     taskProgressSnapshot: TaskProgressModel.AgentProgressSnapshot?,
@@ -6786,7 +6799,11 @@ private fun ChatTopBar(
                                 lineHeight = 17.sp
                             )
                             Text(
-                                text = tr("${agent.memberIds.size} 位成员", "${agent.memberIds.size} members"),
+                                text = when {
+                                    isSyncing && !isStreamConnected -> tr("重连中…", "Reconnecting…")
+                                    isSyncing -> tr("同步中…", "Syncing…")
+                                    else -> tr("${agent.memberIds.size} 位成员", "${agent.memberIds.size} members")
+                                },
                                 color = colors.textMuted,
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -6795,14 +6812,36 @@ private fun ChatTopBar(
                             )
                         }
                     } else {
-                        Text(
-                            text = agent.name.ifBlank { agent.id },
-                            color = colors.textPrimary,
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column {
+                            Text(
+                                text = agent.name.ifBlank { agent.id },
+                                color = colors.textPrimary,
+                                fontSize = if (isSyncing) 15.sp else 16.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            AnimatedVisibility(visible = isSyncing) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = colors.textMuted
+                                    )
+                                    Text(
+                                        text = if (!isStreamConnected) tr("重连中…", "Reconnecting…") else tr("同步中…", "Syncing…"),
+                                        color = colors.textMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        lineHeight = 13.sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -10,8 +10,10 @@ import dev.rokbot.app.data.model.*
 import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -348,7 +350,9 @@ class HostApiService(
     private var activeCompletionCall: Call? = null
     private val gatewayLock = Mutex()
     private val recoveryMutex = Mutex()
+    private val foregroundEvictLock = Any()
     private val activeInteractiveCalls = ConcurrentHashMap.newKeySet<Call>()
+    private val activeTranscriptCalls = ConcurrentHashMap.newKeySet<Call>()
     private val fastTranscriptClient: OkHttpClient = okHttpClient.newBuilder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -434,33 +438,52 @@ class HostApiService(
     fun cancelInFlightInteractiveCalls() {
         val snapshot = activeInteractiveCalls.toList()
         activeInteractiveCalls.clear()
+        activeTranscriptCalls.clear()
         for (call in snapshot) {
             runCatching { call.cancel() }
         }
     }
 
-    fun onAppForeground() {
-        val now = System.currentTimeMillis()
-        if (now - lastForegroundEvictAtMs in 0L until 1_000L) {
-            return
+    /**
+     * Cancels only in-flight transcript RPCs (used by refreshActiveChat) so sibling
+     * Home/status requests in performForegroundResumeRefresh are never aborted.
+     */
+    fun cancelInFlightTranscriptCalls() {
+        val snapshot = activeTranscriptCalls.toList()
+        for (call in snapshot) {
+            activeTranscriptCalls.remove(call)
+            activeInteractiveCalls.remove(call)
+            runCatching { call.cancel() }
         }
-        lastForegroundEvictAtMs = now
-        invalidateGatewayCache()
-        runCatching { okHttpClient.connectionPool.evictAll() }
-        runCatching { RokBotApp.evictImageConnections() }
+    }
+
+    fun onAppForeground() {
+        ensureForegroundConnectionsEvicted()
+    }
+
+    fun ensureForegroundConnectionsEvicted() {
+        synchronized(foregroundEvictLock) {
+            val now = System.currentTimeMillis()
+            if (now - lastForegroundEvictAtMs in 0L until 1_000L) {
+                return
+            }
+            lastForegroundEvictAtMs = now
+            invalidateGatewayCache()
+            runCatching { okHttpClient.connectionPool.evictAll() }
+            runCatching { RokBotApp.evictImageConnections() }
+        }
     }
 
     suspend fun prepareTransportForForegroundResume(
         longBackground: Boolean,
-        forceProbe: Boolean = longBackground
+        forceProbe: Boolean = longBackground,
+        cancelInFlight: Boolean = false
     ): String? = withContext(Dispatchers.IO) {
         recoveryMutex.withLock {
-            invalidateGatewayCache()
-            if (longBackground) {
+            if (cancelInFlight) {
                 cancelInFlightInteractiveCalls()
             }
-            runCatching { okHttpClient.connectionPool.evictAll() }
-            runCatching { RokBotApp.evictImageConnections() }
+            var routeChangedOrRestarted = false
             if (gatewayUrlProvider == null &&
                 dev.rokbot.nativeapp.TailcatManager.shouldUseTailcatRoute(
                     Storage.isTailcatEnabled(context),
@@ -476,11 +499,19 @@ class HostApiService(
                         val res = tm.ensureReadyForForeground(context, longBackground)
                         if (!res.reachable && Storage.getDirectFallbackUrl(context).isNotBlank()) {
                             tm.markFallbackActive(20_000L)
+                            routeChangedOrRestarted = true
+                        } else if (res.restarted || res.portChanged) {
+                            routeChangedOrRestarted = true
                         }
                     }
                 }
             }
-            val resolved = resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+            if (routeChangedOrRestarted || !isHttpGatewayUrl(cachedResolvedGateway)) {
+                invalidateGatewayCache()
+                runCatching { okHttpClient.connectionPool.evictAll() }
+                runCatching { RokBotApp.evictImageConnections() }
+            }
+            val resolved = resolveGatewayUrl(forceRefresh = routeChangedOrRestarted)?.trimEnd('/')
             lastRecoveryAtMs = System.currentTimeMillis()
             resolved
         }
@@ -524,6 +555,9 @@ class HostApiService(
             val req = Request.Builder().url("$resolvedBase/health").get().build()
             val call = client.newCall(req)
             activeInteractiveCalls.add(call)
+            val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { call.cancel() }
+            }
             try {
                 return@withContext call.execute().use { resp ->
                     val route = resp.header("X-RokBot-Route")
@@ -541,6 +575,7 @@ class HostApiService(
                 }
                 resolvedBase = recoverTransportAndRefreshGateway(resolvedBase) ?: throw e
             } finally {
+                completionHandle?.dispose()
                 activeInteractiveCalls.remove(call)
             }
         }
@@ -937,7 +972,7 @@ class HostApiService(
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
-        }, timeoutSeconds = 10L, fastInteractive = true)
+        }, timeoutSeconds = 10L, fastInteractive = true, isTranscriptCall = true)
         return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
@@ -946,7 +981,7 @@ class HostApiService(
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
-        }, timeoutSeconds = 10L, fastInteractive = true)
+        }, timeoutSeconds = 10L, fastInteractive = true, isTranscriptCall = true)
         return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
@@ -955,7 +990,7 @@ class HostApiService(
             put("id", id)
             if (beforeSeq != null) put("beforeSeq", beforeSeq)
             put("limit", limit)
-        }, timeoutSeconds = 10L, fastInteractive = true)
+        }, timeoutSeconds = 10L, fastInteractive = true, isTranscriptCall = true)
         return HostEventDecoder.decodeTranscriptWindowLenient(raw)
     }
 
@@ -5317,9 +5352,10 @@ class HostApiService(
         method: String,
         args: JsonObject,
         timeoutSeconds: Long = 30L,
-        fastInteractive: Boolean = false
+        fastInteractive: Boolean = false,
+        isTranscriptCall: Boolean = false
     ): String =
-        requestRaw("POST", "/api/$method", args.toString(), timeoutSeconds, fastInteractive)
+        requestRaw("POST", "/api/$method", args.toString(), timeoutSeconds, fastInteractive, isTranscriptCall)
 
     private suspend inline fun <reified T> getJson(path: String, fastInteractive: Boolean = false): T {
         val raw = getRaw(path, fastInteractive)
@@ -5350,7 +5386,8 @@ class HostApiService(
         path: String,
         jsonBody: String?,
         timeoutSeconds: Long,
-        fastInteractive: Boolean = false
+        fastInteractive: Boolean = false,
+        isTranscriptCall: Boolean = false
     ): String =
         withContext(Dispatchers.IO) {
             val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
@@ -5383,6 +5420,12 @@ class HostApiService(
                 if (fastInteractive) {
                     activeInteractiveCalls.add(call)
                 }
+                if (isTranscriptCall) {
+                    activeTranscriptCalls.add(call)
+                }
+                val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) runCatching { call.cancel() }
+                }
                 try {
                     return@withContext call.execute().use { resp ->
                         val bodyStr = resp.body?.string().orEmpty()
@@ -5409,8 +5452,12 @@ class HostApiService(
                     runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
                     throw e
                 } finally {
+                    completionHandle?.dispose()
                     if (fastInteractive) {
                         activeInteractiveCalls.remove(call)
+                    }
+                    if (isTranscriptCall) {
+                        activeTranscriptCalls.remove(call)
                     }
                 }
             }

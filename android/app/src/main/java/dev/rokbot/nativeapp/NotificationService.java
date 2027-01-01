@@ -913,6 +913,12 @@ public class NotificationService extends Service {
         if (!viewing || isTest) {
             showNotification(context, item);
         }
+        String kind = UiChrome.jsonStr(item, "kind");
+        if (!isTest && !agentId.isEmpty()
+                && ("reply".equalsIgnoreCase(type) || "attention".equalsIgnoreCase(type)
+                || "agent-done".equalsIgnoreCase(kind))) {
+            AppContextHolder.onAgentCompletionPush(agentId);
+        }
     }
 
     public static void showIncomingCallNotification(Context context, JSONObject item) {
