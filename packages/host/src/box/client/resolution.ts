@@ -313,11 +313,27 @@ export class BoxResolver {
     if (!execUrl) return null;
     const derivedWindow =
       windowUrl ||
-      (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':1339$1') : execUrl);
+      (/:1337(\/|$)/.test(execUrl)
+        ? execUrl.replace(/:1337(\/|$)/, ':1339$1')
+        : /:13370(\/|$)/.test(execUrl)
+          ? execUrl.replace(/:13370(\/|$)/, ':13390$1')
+          : execUrl);
     const derivedVnc =
       cfg.remoteVncUrl ||
-      (/:1337(\/|$)/.test(execUrl) ? execUrl.replace(/:1337(\/|$)/, ':6081$1') : '');
-    const derivedDesktopVnc = cfg.remoteDesktopVncUrl || '';
+      (/:1337(\/|$)/.test(execUrl)
+        ? execUrl.replace(/:1337(\/|$)/, ':6081$1')
+        : /:13370(\/|$)/.test(execUrl)
+          ? execUrl.replace(/:13370(\/|$)/, ':16081$1')
+          : '');
+    const derivedDesktopVnc =
+      cfg.remoteDesktopVncUrl ||
+      (cfg.remoteVncUrl
+        ? ''
+        : /:1337(\/|$)/.test(execUrl)
+          ? execUrl.replace(/:1337(\/|$)/, ':6080$1')
+          : /:13370(\/|$)/.test(execUrl)
+            ? execUrl.replace(/:13370(\/|$)/, ':16080$1')
+            : '');
     return {
       execBaseUrl: execUrl,
       windowBaseUrl: derivedWindow,

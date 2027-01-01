@@ -250,6 +250,15 @@ export const CloudComputerModal: React.FC = () => {
   const [vncPhase, setVncPhase] = useState<
     'connecting' | 'credentials' | 'connected' | 'reconnecting' | 'reconnected' | 'disconnected' | 'error'
   >('connecting');
+  const [vncError, setVncError] = useState<{
+    code?: string;
+    message?: string;
+    messageZh?: string;
+    messageEn?: string;
+    hintZh?: string;
+    hintEn?: string;
+    reason?: string;
+  } | null>(null);
   const [holdFrameUrl, setHoldFrameUrl] = useState<string | null>(null);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -493,6 +502,7 @@ export const CloudComputerModal: React.FC = () => {
     setInteractive(initInteractive);
     setActiveWindowIndex(computerModal.windowIndex);
     setVncPhase('connecting');
+    setVncError(null);
     hasConnectedOnceRef.current = false;
     initialConnectTimedOutRef.current = false;
     setUnbridgedLoaded(false);
@@ -612,6 +622,7 @@ export const CloudComputerModal: React.FC = () => {
     initialConnectTimedOutRef.current = false;
     verifiedVncOriginRef.current = null;
     setUnbridgedLoaded(false);
+    setVncError(null);
     clearConnectTimers();
     viewOnlyResyncCountRef.current = 0;
     return () => {
@@ -735,6 +746,7 @@ export const CloudComputerModal: React.FC = () => {
         hasConnectedOnceRef.current = true;
         initialConnectTimedOutRef.current = false;
         setVncPhase('connected');
+        setVncError(null);
         setHoldFrameUrl(null);
       } else if (
         rawPhase === 'connecting' ||
@@ -752,7 +764,23 @@ export const CloudComputerModal: React.FC = () => {
           hasConnectedOnceRef.current = true;
           initialConnectTimedOutRef.current = false;
           setVncPhase('connected');
+          setVncError(null);
           setHoldFrameUrl(null);
+        } else if (rawPhase === 'error') {
+          if (initialConnectTimerRef.current) {
+            clearTimeout(initialConnectTimerRef.current);
+            initialConnectTimerRef.current = null;
+          }
+          setVncPhase('error');
+          setVncError({
+            code: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+            message: typeof data.error === 'string' ? data.error : undefined,
+            messageZh: typeof data.messageZh === 'string' ? data.messageZh : undefined,
+            messageEn: typeof data.messageEn === 'string' ? data.messageEn : undefined,
+            hintZh: typeof data.hintZh === 'string' ? data.hintZh : undefined,
+            hintEn: typeof data.hintEn === 'string' ? data.hintEn : undefined,
+            reason: typeof data.errorReason === 'string' ? data.errorReason : undefined,
+          });
         } else if (rawPhase === 'disconnected' && !hasConnectedOnceRef.current && !initialConnectTimedOutRef.current) {
           // Before the first successful connection noVNC already reports
           // `disconnected`; keep the connecting overlay up instead of
@@ -1079,6 +1107,7 @@ export const CloudComputerModal: React.FC = () => {
     initialConnectTimedOutRef.current = false;
     setUnbridgedLoaded(false);
     setVncPhase('connecting');
+    setVncError(null);
     postVncCmd({ rokbotVncCmd: 'reconnect' });
     setReloadNonce((n) => n + 1);
     void loadStatus(false);
@@ -1450,7 +1479,7 @@ export const CloudComputerModal: React.FC = () => {
                         className="rok-vnc-hold-shimmer absolute inset-0 pointer-events-none"
                       />
                     )}
-                    <div className="relative z-10 flex flex-col items-center gap-3 px-5 py-4 rounded-[18px] bg-[#1c1c1f]/90 border border-white/15 shadow-2xl text-center">
+                    <div className="relative z-10 flex flex-col items-center gap-3 px-5 py-4 rounded-[18px] bg-[#1c1c1f]/90 border border-white/15 shadow-2xl text-center max-w-[380px]">
                       {vncPhase === 'reconnecting' ? (
                         <Loader2 className="w-5 h-5 text-amber-400 animate-spin" />
                       ) : (
@@ -1459,8 +1488,26 @@ export const CloudComputerModal: React.FC = () => {
                       <div className="text-[13.5px] font-semibold text-white">
                         {vncPhase === 'reconnecting'
                           ? bi('正在恢复云电脑连接…', 'Reconnecting to cloud computer…', lang)
-                          : bi('云电脑连接已断开', 'Cloud computer connection lost', lang)}
+                          : vncPhase === 'error' && vncError
+                            ? vncError.code === 'vnc_not_configured'
+                              ? bi('未配置电脑桌面画面', 'Desktop streaming is not configured', lang)
+                              : vncError.code === 'vnc_upstream_timeout'
+                                ? bi('连接电脑桌面服务超时', 'Timed out connecting to desktop service', lang)
+                                : bi('电脑桌面服务暂未连上', 'Desktop service unavailable', lang)
+                            : bi('云电脑连接已断开', 'Cloud computer connection lost', lang)}
                       </div>
+                      {vncPhase === 'error' && vncError && (
+                        <div
+                          data-testid="computer-vnc-error-detail"
+                          className="text-[12px] text-white/70 leading-relaxed"
+                        >
+                          {bi(
+                            vncError.hintZh || vncError.messageZh || '电脑可能还在启动中，或桌面服务暂未就绪，请稍等片刻后重试。',
+                            vncError.hintEn || vncError.messageEn || 'Computer may still be starting or desktop service is not ready yet. Please retry in a moment.',
+                            lang,
+                          )}
+                        </div>
+                      )}
                       <button
                         type="button"
                         data-testid="computer-recover-btn"
