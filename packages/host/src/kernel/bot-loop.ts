@@ -11,7 +11,27 @@ import type { TurnGeneration } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
 import { runTurnSteps } from './turn-steps.js';
 
-const PREFETCH_MEMORY_GRACE_MS = 150;
+const DEFAULT_PREFETCH_MEMORY_GRACE_MS = 150;
+const PREFETCH_MEMORY_GRACE_HEADROOM_MS = 100;
+
+export function resolvePrefetchMemoryGraceMs(
+  db: Pick<BotLoopDeps['db'], 'getMemoryConfigPublic' | 'getAgentMemoryPolicy'>,
+  agentId: string,
+): number {
+  const ext = db.getMemoryConfigPublic?.()?.externalProvider;
+  if (!ext || ext.provider === 'none' || !ext.prefetchEnabled) {
+    return DEFAULT_PREFETCH_MEMORY_GRACE_MS;
+  }
+  const policy = db.getAgentMemoryPolicy?.(agentId);
+  if (policy && !policy.externalProviderEnabled) {
+    return DEFAULT_PREFETCH_MEMORY_GRACE_MS;
+  }
+  const configured =
+    Number.isFinite(ext.prefetchTimeoutMs) && ext.prefetchTimeoutMs > 0
+      ? ext.prefetchTimeoutMs
+      : 1200;
+  return Math.max(200, Math.min(5000, configured)) + PREFETCH_MEMORY_GRACE_HEADROOM_MS;
+}
 
 type BotLoopDeps = Parameters<typeof runTurnSteps>[0] & Parameters<typeof finishBotTurn>[0] & {
   syncTurnAttachmentsToBox: TurnAttachments['syncTurnAttachmentsToBox'];
@@ -116,6 +136,7 @@ export async function runBotLoop(
         return deps.prewarmTranscriptAttachments!(convId, entriesToPrewarm);
       })()
     : Promise.resolve();
+  const prefetchStartedAtMs = Date.now();
   const prefetchMemoryPromise = (async (): Promise<string | null> => {
     if (turnOpts?.hiddenPrompt || turnOpts?.role === 'automation') return null;
     const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
@@ -163,24 +184,38 @@ export async function runBotLoop(
   if (prefetchSettled) {
     externalMemorySection = prefetchValue;
   } else {
+    const graceMs = resolvePrefetchMemoryGraceMs(deps.db, speaker.id);
+    const remainingGraceMs = Math.max(0, graceMs - (Date.now() - prefetchStartedAtMs));
+    let graceTimedOut = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
     let onAbort: (() => void) | undefined;
-    externalMemorySection = await Promise.race([
-      trackedPrefetch,
-      new Promise<null>((resolve) => {
-        if (signal.aborted) {
-          resolve(null);
-          return;
-        }
-        graceTimer = setTimeout(() => resolve(null), PREFETCH_MEMORY_GRACE_MS);
-        graceTimer.unref?.();
-        onAbort = () => resolve(null);
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]).finally(() => {
-      if (graceTimer) clearTimeout(graceTimer);
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-    });
+    if (signal.aborted) {
+      externalMemorySection = null;
+    } else if (remainingGraceMs <= 0) {
+      graceTimedOut = true;
+      externalMemorySection = null;
+    } else {
+      externalMemorySection = await Promise.race([
+        trackedPrefetch,
+        new Promise<null>((resolve) => {
+          graceTimer = setTimeout(() => {
+            graceTimedOut = true;
+            resolve(null);
+          }, remainingGraceMs);
+          graceTimer.unref?.();
+          onAbort = () => resolve(null);
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]).finally(() => {
+        if (graceTimer) clearTimeout(graceTimer);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      });
+    }
+    if (graceTimedOut && !signal.aborted) {
+      console.warn(
+        `[rokbot-memory] bot-loop prefetch grace timeout after ${graceMs}ms (agentId=${speaker.id})`,
+      );
+    }
   }
   turn.assertLive();
   const proactiveTurn = Boolean(

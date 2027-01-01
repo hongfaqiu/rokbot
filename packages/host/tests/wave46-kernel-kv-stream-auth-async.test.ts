@@ -20,7 +20,7 @@ import { TurnDelivery } from '../src/kernel/turn-delivery.js';
 import { TurnLifecycle } from '../src/kernel/turn-lifecycle.js';
 import { createStepStream } from '../src/kernel/turn-stream.js';
 import { createStepUsage } from '../src/kernel/turn-usage.js';
-import { runBotLoop } from '../src/kernel/bot-loop.js';
+import { resolvePrefetchMemoryGraceMs, runBotLoop } from '../src/kernel/bot-loop.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 import { optionalDeviceAuthAsync } from '../src/server/app/auth.js';
 import { AttachmentService } from '../src/server/attachments.js';
@@ -497,7 +497,10 @@ describe('Wave 46-A2 Kernel KV, Stream, Auth & Async Attachment Fixes', () => {
   });
 
   describe('5. Pre-LLM bounded prefetchMemoryPromise wait budget in runBotLoop', () => {
-    function makeBotLoopFixture(prefetchForTurn: () => Promise<string | null> | string | null) {
+    function makeBotLoopFixture(
+      prefetchForTurn: () => Promise<string | null> | string | null,
+      setupDb?: (db: HostDatabase) => void,
+    ) {
       const { db } = makeDb('wave46-botloop-');
       const bus = new EventBus();
       const router = new ModelRouter(db, { forceDemo: true });
@@ -514,6 +517,7 @@ describe('Wave 46-A2 Kernel KV, Stream, Auth & Async Attachment Fixes', () => {
         updatedAtMs: now,
       };
       db.insertUser(user);
+      setupDb?.(db);
       const conv = {
         id: 'main',
         ownerUserId: user.id,
@@ -687,6 +691,112 @@ describe('Wave 46-A2 Kernel KV, Stream, Auth & Async Attachment Fixes', () => {
       // Late rejection must be safely swallowed with no unhandledRejection
       rejectLate(new Error('late timeout'));
       await new Promise((r) => setTimeout(r, 10));
+    });
+
+    it('#779: honors configured externalProvider.prefetchTimeoutMs (+ headroom) so real providers >150ms are not silently dropped', async () => {
+      const { db } = makeDb('wave46-grace-');
+      expect(resolvePrefetchMemoryGraceMs(db, 'main')).toBe(150);
+
+      db.saveMemoryConfig({
+        externalProvider: {
+          provider: 'hindsight',
+          mode: 'recall_only',
+          baseUrl: 'https://hindsight.example.com',
+          allowLocalhost: false,
+          prefetchEnabled: false,
+          prefetchTimeoutMs: 1200,
+        },
+      });
+      expect(resolvePrefetchMemoryGraceMs(db, 'main')).toBe(150);
+
+      db.saveMemoryConfig({
+        externalProvider: {
+          provider: 'hindsight',
+          mode: 'recall_only',
+          baseUrl: 'https://hindsight.example.com',
+          allowLocalhost: false,
+          prefetchEnabled: true,
+          prefetchTimeoutMs: 1200,
+        },
+      });
+      expect(resolvePrefetchMemoryGraceMs(db, 'main')).toBe(1300);
+
+      db.saveMemoryConfig({
+        externalProvider: {
+          provider: 'hindsight',
+          mode: 'recall_only',
+          baseUrl: 'https://hindsight.example.com',
+          allowLocalhost: false,
+          prefetchEnabled: true,
+          prefetchTimeoutMs: 400,
+        },
+      });
+      expect(resolvePrefetchMemoryGraceMs(db, 'main')).toBe(500);
+
+      db.setAgentMemoryPolicy('main', { externalProviderEnabled: false });
+      expect(resolvePrefetchMemoryGraceMs(db, 'main')).toBe(150);
+
+      // 260ms Hindsight response succeeds under prefetchTimeoutMs=600 (grace=700ms)
+      const slowButValidSection = '<external-memory-data provider="Hindsight">- [agent] Brother HL-L2350DW</external-memory-data>';
+      const hindsightFix = makeBotLoopFixture(
+        () =>
+          new Promise<string | null>((resolve) => {
+            setTimeout(() => resolve(slowButValidSection), 260);
+          }),
+        (fixtureDb) => {
+          fixtureDb.saveMemoryConfig({
+            externalProvider: {
+              provider: 'hindsight',
+              mode: 'recall_only',
+              baseUrl: 'https://hindsight.example.com',
+              allowLocalhost: false,
+              prefetchEnabled: true,
+              prefetchTimeoutMs: 600,
+            },
+          });
+        },
+      );
+      await hindsightFix.run();
+      expect(hindsightFix.buildChatHistory).toHaveBeenCalledTimes(1);
+      expect(hindsightFix.buildChatHistory.mock.calls[0]![2]).toMatchObject({
+        externalMemorySection: slowButValidSection,
+      });
+
+      // Exceeding prefetchTimeoutMs=200 (grace=300ms) logs sanitized warning and swallows late rejection
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let rejectLate!: (err: Error) => void;
+      const timeoutFix = makeBotLoopFixture(
+        () =>
+          new Promise<string | null>((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+        (fixtureDb) => {
+          fixtureDb.saveMemoryConfig({
+            externalProvider: {
+              provider: 'hindsight',
+              mode: 'recall_only',
+              baseUrl: 'https://hindsight.example.com',
+              allowLocalhost: false,
+              prefetchEnabled: true,
+              prefetchTimeoutMs: 200,
+            },
+          });
+        },
+      );
+      const started = Date.now();
+      await timeoutFix.run();
+      const elapsedMs = Date.now() - started;
+      expect(elapsedMs).toBeLessThan(650);
+      expect(timeoutFix.buildChatHistory).toHaveBeenCalledTimes(1);
+      expect(timeoutFix.buildChatHistory.mock.calls[0]![2]).toMatchObject({
+        externalMemorySection: null,
+      });
+      expect(
+        warnSpy.mock.calls.some((c) => String(c[0]).includes('bot-loop prefetch grace timeout after 300ms')),
+      ).toBe(true);
+      rejectLate(new Error('late reject after grace timeout'));
+      await new Promise((r) => setTimeout(r, 10));
+      warnSpy.mockRestore();
     });
   });
 
