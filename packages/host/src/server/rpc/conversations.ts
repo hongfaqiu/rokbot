@@ -237,6 +237,9 @@ export async function startFreshConversation({ deps, method, args, auth, slim }:
     ...(title ? { title } : {}),
   });
   deps.kernel.resetAgentRuntime(id, { topicReset: true });
+  if (archived.archived) {
+    void deps.kernel.memoryExtractor.flushArchivedTopic(id, archived.previousEpoch).catch(() => {});
+  }
   deps.db.updateAgentFields(id, { awaitingUserResponse: null, hasUnread: false, unreadCount: 0 });
   const readAct = deps.db.markAgentActivityRead(auth.user.id, id, { includeApprovals: true });
   if (readAct > 0) {

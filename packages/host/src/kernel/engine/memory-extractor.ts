@@ -297,6 +297,7 @@ export class MemoryExtractionController {
   private collectTranscriptDelta(
     agentId: string,
     afterSeq: number,
+    topicEpoch?: number,
   ): { lines: string[]; maxSeq: number; entryIds: string[]; meaningfulChars: number } {
     const TARGET_VISIBLE = 40;
     const PAGE_SIZE = 100;
@@ -361,14 +362,23 @@ export class MemoryExtractionController {
     let rawBatch: TolerantTranscriptEntry[] = [];
 
     const stmt = sqlite.prepare(
-      `SELECT seq, payload_json FROM transcript_entries
-       WHERE agent_id = ?
-         AND topic_epoch = COALESCE((SELECT current_topic_epoch FROM agents WHERE id = ?), 0)
-         AND branched = 0 AND seq > ?
-         AND kind NOT IN ('reasoning', 'thinking', 'context-compaction', 'topic-divider')
-         AND ${EXCLUDE_INTERNAL_PEER_SQL}
-       ORDER BY seq ASC
-       LIMIT ?`,
+      topicEpoch !== undefined
+        ? `SELECT seq, payload_json FROM transcript_entries
+           WHERE agent_id = ?
+             AND topic_epoch = ?
+             AND branched = 0 AND seq > ?
+             AND kind NOT IN ('reasoning', 'thinking', 'context-compaction', 'topic-divider')
+             AND ${EXCLUDE_INTERNAL_PEER_SQL}
+           ORDER BY seq ASC
+           LIMIT ?`
+        : `SELECT seq, payload_json FROM transcript_entries
+           WHERE agent_id = ?
+             AND topic_epoch = COALESCE((SELECT current_topic_epoch FROM agents WHERE id = ?), 0)
+             AND branched = 0 AND seq > ?
+             AND kind NOT IN ('reasoning', 'thinking', 'context-compaction', 'topic-divider')
+             AND ${EXCLUDE_INTERNAL_PEER_SQL}
+           ORDER BY seq ASC
+           LIMIT ?`,
     );
 
     const findSafePrefixLen = (entries: readonly TolerantTranscriptEntry[]): number => {
@@ -392,7 +402,7 @@ export class MemoryExtractionController {
     };
 
     while (scannedRows < MAX_SCAN_ROWS && candidates.length < TARGET_VISIBLE) {
-      const rows = stmt.all(agentId, agentId, scanAfterSeq, PAGE_SIZE);
+      const rows = stmt.all(agentId, topicEpoch !== undefined ? topicEpoch : agentId, scanAfterSeq, PAGE_SIZE);
       const hasMore = rows.length === PAGE_SIZE;
       scannedRows += rows.length;
       if (rows.length > 0) {
@@ -725,7 +735,7 @@ export class MemoryExtractionController {
 
   async extractIncrementalForAgent(
     agentId: string,
-    opts: { force?: boolean; source?: 'auto_extract' | 'pre_compaction' | 'manual_extract'; signal?: AbortSignal } = {},
+    opts: { force?: boolean; source?: 'auto_extract' | 'pre_compaction' | 'manual_extract'; topicEpoch?: number; signal?: AbortSignal } = {},
   ): Promise<MemoryExtractResult> {
     if (this.stopped || opts.signal?.aborted) {
       return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: this.stopped ? 'stopped' : 'aborted' };
@@ -756,13 +766,14 @@ export class MemoryExtractionController {
     const run = async (): Promise<MemoryExtractResult> => {
       try {
         const cursor = this.deps.db.getMemoryExtractionCursor(agentId);
-        const delta = this.collectTranscriptDelta(agentId, cursor.lastExtractedSeq);
+        const delta = this.collectTranscriptDelta(agentId, cursor.lastExtractedSeq, opts.topicEpoch);
         if (delta.lines.length === 0 || delta.maxSeq <= cursor.lastExtractedSeq) {
           if (isExpectedAbort()) {
             return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'aborted' };
           }
           if (delta.maxSeq > cursor.lastExtractedSeq && this.isDbOpen() && this.deps.db.getAgentRecord(agentId)) {
-            this.deps.db.upsertMemoryExtractionCursor(agentId, { lastExtractedSeq: delta.maxSeq });
+            const nextSeq = Math.max(this.deps.db.getMemoryExtractionCursor(agentId).lastExtractedSeq, delta.maxSeq);
+            this.deps.db.upsertMemoryExtractionCursor(agentId, { lastExtractedSeq: nextSeq });
           }
           return { ok: true, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'no_new_messages' };
         }
@@ -774,7 +785,8 @@ export class MemoryExtractionController {
             return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'aborted' };
           }
           if (this.isDbOpen() && this.deps.db.getAgentRecord(agentId)) {
-            this.deps.db.upsertMemoryExtractionCursor(agentId, { lastExtractedSeq: delta.maxSeq });
+            const nextSeq = Math.max(this.deps.db.getMemoryExtractionCursor(agentId).lastExtractedSeq, delta.maxSeq);
+            this.deps.db.upsertMemoryExtractionCursor(agentId, { lastExtractedSeq: nextSeq });
             this.setBounded(this.turnsSinceExtract, agentId, 0);
           }
           return { ok: true, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'noise_gate' };
@@ -870,8 +882,9 @@ export class MemoryExtractionController {
 
         if (rawReply === null) {
           // Memory v3: do NOT fall back to noisy regex extraction when the LLM route is unavailable.
+          const nextSeq = Math.max(this.deps.db.getMemoryExtractionCursor(agentId).lastExtractedSeq, delta.maxSeq);
           this.deps.db.upsertMemoryExtractionCursor(agentId, {
-            lastExtractedSeq: delta.maxSeq,
+            lastExtractedSeq: nextSeq,
             lastExtractedAtMs: Date.now(),
             lastError: null,
           });
@@ -901,10 +914,11 @@ export class MemoryExtractionController {
             writeGuardEnabled: cfg.writeGuardEnabled,
           });
 
+          const latestCursor = this.deps.db.getMemoryExtractionCursor(agentId);
           this.deps.db.upsertMemoryExtractionCursor(agentId, {
-            lastExtractedSeq: delta.maxSeq,
+            lastExtractedSeq: Math.max(latestCursor.lastExtractedSeq, delta.maxSeq),
             lastExtractedAtMs: Date.now(),
-            itemsSinceDream: cursor.itemsSinceDream + applied.added + applied.superseded,
+            itemsSinceDream: latestCursor.itemsSinceDream + applied.added + applied.superseded,
             lastError: null,
           });
           this.setBounded(this.turnsSinceExtract, agentId, 0);
@@ -995,6 +1009,61 @@ export class MemoryExtractionController {
       );
     } catch {
       // Never block compaction on memory flush failures
+    } finally {
+      clearTimeout(t);
+      untrack();
+      opts?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  async flushArchivedTopic(
+    agentId: string,
+    archivedEpoch: number,
+    opts?: { signal?: AbortSignal },
+  ): Promise<MemoryExtractResult | void> {
+    const pendingTimer = this.debounceTimers.get(agentId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.debounceTimers.delete(agentId);
+    }
+    this.setBounded(this.turnsSinceExtract, agentId, 0);
+
+    if (this.stopped || opts?.signal?.aborted || !this.isDbOpen()) return;
+    const agent = this.deps.db.getAgentRecord(agentId);
+    if (!agent) return;
+    const cfg = this.deps.db.getMemoryConfigRaw();
+    const policy = this.deps.db.getAgentMemoryPolicy(agentId);
+    if (!policy.learnEnabled || (agent.isGroup && !cfg.extractFromGroupChat) || this.deps.isDemoLlmMode()) {
+      return;
+    }
+
+    const ac = new AbortController();
+    const untrack = this.trackController(agentId, ac);
+    const onExternalAbort = () => ac.abort(opts?.signal?.reason ?? new DOMException('Topic archive flush aborted', 'AbortError'));
+    opts?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const t = setTimeout(() => ac.abort(new DOMException('Topic archive flush timed out', 'TimeoutError')), 30_000);
+    t.unref?.();
+    try {
+      while (!this.stopped && !ac.signal.aborted) {
+        const pending = this.inFlightExtract.get(agentId) ?? this.inFlightDream.get(agentId);
+        if (!pending) break;
+        const waited = await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
+        if (waited.aborted) return;
+      }
+      if (this.stopped || ac.signal.aborted || !this.isDbOpen()) return;
+      const outcome = await raceWithAbort(
+        this.extractIncrementalForAgent(agentId, {
+          force: true,
+          source: 'auto_extract',
+          topicEpoch: archivedEpoch,
+          signal: ac.signal,
+        }),
+        ac.signal,
+      );
+      return outcome.aborted ? undefined : outcome.value;
+    } catch {
+      // Never fail topic archiving on background memory flush errors
+      return;
     } finally {
       clearTimeout(t);
       untrack();
