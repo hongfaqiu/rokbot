@@ -33,6 +33,53 @@ export function resolvePrefetchMemoryGraceMs(
   return Math.max(200, Math.min(5000, configured)) + PREFETCH_MEMORY_GRACE_HEADROOM_MS;
 }
 
+export const MIN_PREFETCH_MEMORY_QUERY_CHARS = 3;
+
+export function resolveTurnPrefetchQuery(params: {
+  tailEntries: ReadonlyArray<{ kind?: string; role?: unknown; content?: unknown; replyTo?: unknown; seq?: number }>;
+  formatReplyTo?: (replyToId: string) => string;
+  loadExtendedTail?: () => ReadonlyArray<{ kind?: string; role?: unknown; content?: unknown; seq?: number }>;
+}): { query: string; skippedTooShort: boolean; usedFallback: boolean } {
+  const findUserMessagesReversed = (
+    entries: ReadonlyArray<{ kind?: string; role?: unknown; content?: unknown; replyTo?: unknown }>,
+  ) => {
+    const out: Array<{ content: string; replyTo: string }> = [];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.kind !== 'message' || e.role !== 'user') continue;
+      const content = typeof e.content === 'string' ? e.content.trim() : '';
+      const replyTo = typeof e.replyTo === 'string' ? e.replyTo.trim() : '';
+      out.push({ content, replyTo });
+    }
+    return out;
+  };
+
+  const userMsgs = findUserMessagesReversed(params.tailEntries);
+  const latest = userMsgs[0];
+  if (!latest) {
+    return { query: '', skippedTooShort: true, usedFallback: false };
+  }
+  const baseQuery = latest.content;
+  const replyNote = latest.replyTo && params.formatReplyTo ? params.formatReplyTo(latest.replyTo).trim() : '';
+  const directQuery = [baseQuery, replyNote].filter(Boolean).join('\n');
+  if (directQuery.length >= MIN_PREFETCH_MEMORY_QUERY_CHARS) {
+    return { query: directQuery, skippedTooShort: false, usedFallback: false };
+  }
+
+  const fallbackInTail = userMsgs.slice(1).find((m) => m.content.length >= MIN_PREFETCH_MEMORY_QUERY_CHARS)?.content;
+  if (fallbackInTail) {
+    return { query: fallbackInTail, skippedTooShort: false, usedFallback: true };
+  }
+  if (params.loadExtendedTail) {
+    const extendedUsers = findUserMessagesReversed(params.loadExtendedTail());
+    const fallbackExtended = extendedUsers.find((m) => m.content.length >= MIN_PREFETCH_MEMORY_QUERY_CHARS)?.content;
+    if (fallbackExtended) {
+      return { query: fallbackExtended, skippedTooShort: false, usedFallback: true };
+    }
+  }
+  return { query: '', skippedTooShort: true, usedFallback: false };
+}
+
 type BotLoopDeps = Parameters<typeof runTurnSteps>[0] & Parameters<typeof finishBotTurn>[0] & {
   syncTurnAttachmentsToBox: TurnAttachments['syncTurnAttachmentsToBox'];
   prewarmTranscriptAttachments?: TurnAttachments['prewarmTranscriptAttachments'];
@@ -137,17 +184,20 @@ export async function runBotLoop(
       })()
     : Promise.resolve();
   const prefetchStartedAtMs = Date.now();
+  const { query: prefetchQuery, skippedTooShort: prefetchSkippedShortQuery } =
+    turnOpts?.hiddenPrompt || turnOpts?.role === 'automation'
+      ? { query: '', skippedTooShort: false }
+      : resolveTurnPrefetchQuery({
+          tailEntries: rawTail,
+          formatReplyTo: (replyToId) => formatReplyToContext(deps.db, convId, replyToId),
+          loadExtendedTail: () => {
+            const extAll = preloadedTranscriptWindow?.window.entries ?? deps.db.getCurrentTopicTail(convId, 80);
+            return typeof userFenceSeq === 'number' && userFenceSeq > 0
+              ? extAll.filter((e) => typeof e.seq !== 'number' || e.seq <= userFenceSeq)
+              : extAll;
+          },
+        });
   const prefetchMemoryPromise = (async (): Promise<string | null> => {
-    if (turnOpts?.hiddenPrompt || turnOpts?.role === 'automation') return null;
-    const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
-      | { content?: unknown; replyTo?: unknown }
-      | undefined;
-    const baseQuery = typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
-    const replyNote =
-      typeof latestUser?.replyTo === 'string' && latestUser.replyTo.trim()
-        ? formatReplyToContext(deps.db, convId, latestUser.replyTo.trim())
-        : '';
-    const prefetchQuery = [baseQuery, replyNote].filter(Boolean).join('\n');
     if (!prefetchQuery) return null;
     const userRole = deps.db.getUserById(userId)?.role ?? 'member';
     try {
@@ -239,7 +289,9 @@ export async function runBotLoop(
     proactiveTurn,
     externalMemorySection,
     assertLive: () => turn.assertLive(),
-    ...(shareParentPrefixForAutomation || (shareParentPrefix && Boolean(turnOpts?.hiddenPrompt))
+    ...(shareParentPrefixForAutomation ||
+    (shareParentPrefix && Boolean(turnOpts?.hiddenPrompt)) ||
+    prefetchSkippedShortQuery
       ? { preserveBaselineExternalMemory: true }
       : {}),
     ...(normalizedMaxUserSeq !== undefined ? { maxUserSeq: normalizedMaxUserSeq } : {}),
