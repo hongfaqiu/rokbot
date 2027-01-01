@@ -349,7 +349,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         command: { type: 'string' },
         cwd: { type: 'string' },
         timeoutMs: { type: 'number' },
-        intent: { type: 'string', maxLength: 120, description: 'Short user-facing description of this shell step.' },
+        intent: { type: 'string' },
       },
       required: ['command'],
     },
