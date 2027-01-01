@@ -476,6 +476,7 @@ export class MemoryExtractionController {
     touchedUserScope: boolean;
     retainedAgent: ExternalMemoryRetainItem[];
     retainedUser: ExternalMemoryRetainItem[];
+    forgotten: Array<{ scope: 'agent' | 'user'; itemId: string; content: string }>;
   } {
     let added = 0;
     let superseded = 0;
@@ -485,6 +486,7 @@ export class MemoryExtractionController {
     let touchedUserScope = false;
     const retainedAgent: ExternalMemoryRetainItem[] = [];
     const retainedUser: ExternalMemoryRetainItem[] = [];
+    const forgotten: Array<{ scope: 'agent' | 'user'; itemId: string; content: string }> = [];
     const now = Date.now();
     const guardEnabled = params.writeGuardEnabled !== false;
 
@@ -523,6 +525,7 @@ export class MemoryExtractionController {
               archived += 1;
               if (target.scope === 'user') touchedUserScope = true;
               else touchedAgentScope = true;
+              forgotten.push({ scope: target.scope, itemId: target.id, content: target.content });
             }
           }
           continue;
@@ -584,6 +587,13 @@ export class MemoryExtractionController {
                 superseded += 1;
                 if (supersedeTarget.scope === 'user') touchedUserScope = true;
                 else touchedAgentScope = true;
+                if (supersedeTarget.id !== saved.id) {
+                  forgotten.push({
+                    scope: supersedeTarget.scope,
+                    itemId: supersedeTarget.id,
+                    content: supersedeTarget.content,
+                  });
+                }
               } else {
                 added += 1;
               }
@@ -613,7 +623,17 @@ export class MemoryExtractionController {
       runOps();
     }
 
-    return { added, superseded, reinforced, archived, touchedAgentScope, touchedUserScope, retainedAgent, retainedUser };
+    return {
+      added,
+      superseded,
+      reinforced,
+      archived,
+      touchedAgentScope,
+      touchedUserScope,
+      retainedAgent,
+      retainedUser,
+      forgotten,
+    };
   }
 
   private async retainExternalBestEffort(
@@ -621,15 +641,16 @@ export class MemoryExtractionController {
     userId: string,
     retainedAgent: ExternalMemoryRetainItem[],
     retainedUser: ExternalMemoryRetainItem[],
+    isGroup?: boolean,
   ): Promise<void> {
-    if (retainedAgent.length === 0 && retainedUser.length === 0) return;
+    if ((retainedAgent.length === 0 && retainedUser.length === 0) || !this.isDbOpen()) return;
     if (this.deps.memoryManager) {
       await Promise.allSettled([
         retainedAgent.length > 0
-          ? this.deps.memoryManager.retainBestEffort({ agentId, userId, scope: 'agent', items: retainedAgent })
+          ? this.deps.memoryManager.retainBestEffort({ agentId, userId, scope: 'agent', items: retainedAgent, isGroup })
           : Promise.resolve(),
         retainedUser.length > 0
-          ? this.deps.memoryManager.retainBestEffort({ agentId, userId, scope: 'user', items: retainedUser })
+          ? this.deps.memoryManager.retainBestEffort({ agentId, userId, scope: 'user', items: retainedUser, isGroup })
           : Promise.resolve(),
       ]);
       return;
@@ -642,6 +663,64 @@ export class MemoryExtractionController {
       retainedAgent.length > 0 ? adapter.retain({ userId, agentId, scope: 'agent', items: retainedAgent }) : Promise.resolve(),
       retainedUser.length > 0 ? adapter.retain({ userId, agentId, scope: 'user', items: retainedUser }) : Promise.resolve(),
     ]);
+  }
+
+  private async forgetExternalBestEffort(
+    agentId: string,
+    userId: string,
+    forgotten: Array<{ scope: 'agent' | 'user'; itemId: string; content: string }>,
+  ): Promise<void> {
+    if (forgotten.length === 0 || !this.isDbOpen()) return;
+    if (this.deps.memoryManager) {
+      await Promise.allSettled(
+        forgotten.map((item) =>
+          this.deps.memoryManager!.propagateForget({
+            agentId,
+            userId,
+            scope: item.scope,
+            itemId: item.itemId,
+            content: item.content,
+          }),
+        ),
+      );
+      return;
+    }
+    const cfg = this.deps.db.getMemoryConfigPublic().externalProvider;
+    if (cfg.provider === 'none' || cfg.mode !== 'recall_and_write' || !cfg.forgetEnabled) return;
+    const adapter = createExternalMemoryProvider(cfg, this.deps.db.getExternalMemoryApiKey(), this.deps.fetchImpl);
+    if (!adapter?.forget) return;
+    await Promise.allSettled(
+      forgotten.map((item) =>
+        adapter.forget!({
+          userId,
+          agentId,
+          scope: item.scope,
+          itemId: item.itemId,
+          content: item.content,
+        }),
+      ),
+    );
+  }
+
+  private async syncExternalBestEffort(
+    agentId: string,
+    userId: string,
+    applied: {
+      forgotten: Array<{ scope: 'agent' | 'user'; itemId: string; content: string }>;
+      retainedAgent: ExternalMemoryRetainItem[];
+      retainedUser: ExternalMemoryRetainItem[];
+    },
+    isGroup?: boolean,
+  ): Promise<void> {
+    if (!this.isDbOpen()) return;
+    // Forget archived/superseded items before retaining replacements so deletes cannot race with writes.
+    if (applied.forgotten.length > 0) {
+      await this.forgetExternalBestEffort(agentId, userId, applied.forgotten);
+    }
+    if (!this.isDbOpen()) return;
+    if (applied.retainedAgent.length > 0 || applied.retainedUser.length > 0) {
+      await this.retainExternalBestEffort(agentId, userId, applied.retainedAgent, applied.retainedUser, isGroup);
+    }
   }
 
   async extractIncrementalForAgent(
@@ -858,7 +937,7 @@ export class MemoryExtractionController {
             { agentId, userId: agent.ownerUserId, source: opts.source ?? 'auto_extract' },
             { ownerUserId: agent.ownerUserId, agentId },
           );
-          void this.retainExternalBestEffort(agentId, agent.ownerUserId, applied.retainedAgent, applied.retainedUser);
+          void this.syncExternalBestEffort(agentId, agent.ownerUserId, applied, Boolean(agent.isGroup)).catch(() => {});
         }
 
         return {
@@ -1038,6 +1117,11 @@ export class MemoryExtractionController {
           }
 
           let shouldPublish = false;
+          let dreamApplied: {
+            forgotten: Array<{ scope: 'agent' | 'user'; itemId: string; content: string }>;
+            retainedAgent: ExternalMemoryRetainItem[];
+            retainedUser: ExternalMemoryRetainItem[];
+          } | null = null;
           const committed = await this.withUserScopeLock(agent.ownerUserId, () => {
             if (this.stopped || (ac.signal.aborted && !timedOut)) return false;
             if (!this.isDbOpen() || !this.deps.db.getAgentRecord(agent.id)) {
@@ -1070,6 +1154,11 @@ export class MemoryExtractionController {
                 if (applied.touchedUserScope) {
                   this.deps.memoryEngine.materializeItemsToMarkdown('user', agent.ownerUserId);
                 }
+                dreamApplied = {
+                  forgotten: applied.forgotten,
+                  retainedAgent: applied.retainedAgent,
+                  retainedUser: applied.retainedUser,
+                };
                 shouldPublish = true;
               }
             }
@@ -1089,6 +1178,9 @@ export class MemoryExtractionController {
               { agentId: agent.id, userId: agent.ownerUserId, source: 'dream_consolidation' },
               { ownerUserId: agent.ownerUserId, agentId: agent.id },
             );
+            if (dreamApplied) {
+              void this.syncExternalBestEffort(agent.id, agent.ownerUserId, dreamApplied, Boolean(agent.isGroup)).catch(() => {});
+            }
           }
         } catch (err) {
           if ((ac.signal.aborted && !timedOut) || isAbortError(err)) {

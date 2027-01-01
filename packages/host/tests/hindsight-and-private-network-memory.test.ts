@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { ExternalMemoryProviderConfigSchema } from '@rokbot/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EventBus } from '../src/events/bus.js';
+import { HybridMemoryEngine, MemoryExtractionController } from '../src/kernel/engine/index.js';
 import { MemoryRuntimeManager } from '../src/kernel/engine/memory-manager.js';
 import { createExternalMemoryProvider } from '../src/kernel/engine/memory-providers.js';
 import { safeJsonRequest } from '../src/kernel/engine/memory-providers/transport.js';
@@ -1176,5 +1178,169 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
     expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('prefetch timed out'))).toBe(true);
     expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')?.failures).toBe(1);
     expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')?.isOpen).toBe(false);
+  });
+
+  it('#772: Dream consolidation and incremental extraction propagate forget before retain without deleting pinned manual items', async () => {
+    const { db, admin, agent } = createTempDb();
+    const calls: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+      calls.push({ method, url, body });
+      if (method === 'DELETE') {
+        return Response.json({ document_id: url.split('/').pop(), memory_units_deleted: 1 });
+      }
+      return Response.json({ success: true, items_count: 1 });
+    }) as unknown as typeof fetch;
+
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        forgetEnabled: true,
+      },
+    });
+
+    const bus = new EventBus(db);
+    const memoryEngine = new HybridMemoryEngine(db);
+    const memoryManager = new MemoryRuntimeManager({
+      db,
+      bus,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    });
+
+    // Seed items for Dream consolidation
+    const archiveItem = memoryEngine.upsertItem({
+      scope: 'agent',
+      ownerId: agent.id,
+      category: 'fact',
+      content: 'AR-5501 temporary note to archive during dream',
+      source: 'auto_extract',
+    })!;
+    const pinnedItem = memoryEngine.upsertItem({
+      scope: 'agent',
+      ownerId: agent.id,
+      category: 'fact',
+      content: 'PIN-0001 protected manual rule',
+      pinned: true,
+      source: 'manual',
+    })!;
+    const oldSupersededItem = memoryEngine.upsertItem({
+      scope: 'agent',
+      ownerId: agent.id,
+      category: 'fact',
+      content: 'OLD-1001 legacy preference before dream merge',
+      source: 'auto_extract',
+    })!;
+
+    let nextLlmReply = JSON.stringify({
+      operations: [
+        { op: 'ARCHIVE', targetId: archiveItem.id },
+        { op: 'ARCHIVE', targetId: pinnedItem.id },
+        {
+          op: 'SUPERSEDE',
+          targetId: oldSupersededItem.id,
+          scope: 'agent',
+          category: 'fact',
+          content: 'NEW-1002 consolidated canonical preference',
+        },
+      ],
+    });
+
+    const ctrl = new MemoryExtractionController({
+      db,
+      bus,
+      memoryEngine,
+      memoryManager,
+      streamMemoryLlmFn: async () => nextLlmReply,
+      isDemoLlmMode: () => false,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+    });
+
+    // 1. Dream consolidation archives + supersedes locally and propagates forget before retain
+    const dreamRes = await ctrl.runDreamConsolidation({ agentId: agent.id, force: true });
+    expect(dreamRes.archived).toBe(1);
+    expect(dreamRes.superseded).toBe(1);
+    expect(db.getMemoryItemById(archiveItem.id)?.status).toBe('archived');
+    expect(db.getMemoryItemById(pinnedItem.id)?.status).toBe('active');
+
+    const newDreamItem = db
+      .listMemoryItems({ owners: [{ scope: 'agent', ownerId: agent.id }], status: 'active' })
+      .find((i) => i.content.includes('NEW-1002'));
+    expect(newDreamItem).toBeDefined();
+
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith(`/documents/${encodeURIComponent(archiveItem.id)}`))).toBe(true);
+      expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith(`/documents/${encodeURIComponent(oldSupersededItem.id)}`))).toBe(true);
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/memories'))).toBe(true);
+    });
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.includes(encodeURIComponent(pinnedItem.id)))).toBe(false);
+
+    const delOldIdx = calls.findIndex((c) => c.method === 'DELETE' && c.url.endsWith(`/documents/${encodeURIComponent(oldSupersededItem.id)}`));
+    const postIdx = calls.findIndex((c) => c.method === 'POST' && c.url.endsWith('/memories'));
+    expect(delOldIdx).toBeGreaterThanOrEqual(0);
+    expect(postIdx).toBeGreaterThan(delOldIdx);
+    const postedItems = (calls[postIdx]!.body as { items?: Array<{ document_id?: string }> } | null)?.items ?? [];
+    expect(postedItems[0]?.document_id).toBe(newDreamItem!.id);
+
+    // 2. Incremental extraction also propagates ARCHIVE + SUPERSEDE with forget before retain
+    calls.length = 0;
+    const extArchiveItem = memoryEngine.upsertItem({
+      scope: 'agent',
+      ownerId: agent.id,
+      category: 'fact',
+      content: 'EXT-ARC-1 stale note',
+      source: 'auto_extract',
+    })!;
+    const extOldItem = memoryEngine.upsertItem({
+      scope: 'agent',
+      ownerId: agent.id,
+      category: 'fact',
+      content: 'EXT-OLD-1 old fact',
+      source: 'auto_extract',
+    })!;
+    db.appendTranscriptEntry(agent.id, {
+      kind: 'message',
+      role: 'user',
+      content: 'Please update our saved deployment note with the latest cluster details.',
+    } as never);
+    db.appendTranscriptEntry(agent.id, {
+      kind: 'message',
+      role: 'assistant',
+      content: 'Understood, I will keep the updated note.',
+    } as never);
+    nextLlmReply = JSON.stringify({
+      operations: [
+        { op: 'ARCHIVE', targetId: extArchiveItem.id },
+        {
+          op: 'SUPERSEDE',
+          targetId: extOldItem.id,
+          scope: 'agent',
+          category: 'fact',
+          content: 'EXT-NEW-2 updated deployment note',
+        },
+      ],
+    });
+
+    const extRes = await ctrl.extractIncrementalForAgent(agent.id, { force: true });
+    expect(extRes.ok).toBe(true);
+    expect(extRes.archived).toBe(1);
+    expect(extRes.superseded).toBe(1);
+
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith(`/documents/${encodeURIComponent(extArchiveItem.id)}`))).toBe(true);
+      expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith(`/documents/${encodeURIComponent(extOldItem.id)}`))).toBe(true);
+      expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/memories'))).toBe(true);
+    });
+    const extDelOldIdx = calls.findIndex((c) => c.method === 'DELETE' && c.url.endsWith(`/documents/${encodeURIComponent(extOldItem.id)}`));
+    const extPostIdx = calls.findIndex((c) => c.method === 'POST' && c.url.endsWith('/memories'));
+    expect(extPostIdx).toBeGreaterThan(extDelOldIdx);
+    void admin;
   });
 });
