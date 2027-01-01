@@ -3,7 +3,7 @@ import type { DnsLookupFn } from '../../../util/ssrf.js';
 import { resolveBaseUrl } from './config.js';
 import { forgetByIdOrContent, scopeAllowedForWrite } from './persistence.js';
 import { effectiveScopeForQuery, extractHitsFromArray } from './recall.js';
-import { safeJsonRequest, type FetchFn } from './transport.js';
+import { errorTagFromException, safeJsonRequest, type FetchFn } from './transport.js';
 import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.js';
 
 export class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
@@ -105,6 +105,7 @@ export class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
     try {
       const tag = this.tagFor(params.scope, params.scope === 'agent' ? params.agentId : params.userId);
       let written = 0;
+      let lastFailureStatus: number | undefined;
       for (const item of params.items.slice(0, 10)) {
         const res = await safeJsonRequest({
           url: `${this.baseUrl}/v3/documents`,
@@ -115,7 +116,7 @@ export class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
             containerTags: [tag],
             metadata: { source: 'rokbot', scope: params.scope, category: item.category, ...(item.title ? { title: item.title } : {}) },
           },
-          timeoutMs: this.config.timeoutMs,
+          timeoutMs: this.config.retainTimeoutMs ?? 60_000,
           allowLocalhost: this.config.allowLocalhost,
         allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
           signal: params.signal,
@@ -123,10 +124,15 @@ export class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
           lookupFn: this.lookupFn,
         });
         if (res.ok) written += 1;
+        else lastFailureStatus = res.status;
       }
-      return { ok: written > 0, written };
-    } catch {
-      return { ok: false, written: 0 };
+      return {
+        ok: written > 0,
+        written,
+        ...(written === 0 && lastFailureStatus !== undefined ? { statusCode: lastFailureStatus } : {}),
+      };
+    } catch (err) {
+      return { ok: false, written: 0, error: errorTagFromException(err) };
     }
   }
 

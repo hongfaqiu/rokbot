@@ -571,6 +571,7 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
       const userBudgetChars = assertFiniteOptionalNumber(body.userBudgetChars, 'userBudgetChars');
       const promptBudgetChars = assertFiniteOptionalNumber(body.promptBudgetChars, 'promptBudgetChars');
       const timeoutMs = assertFiniteOptionalNumber(extRaw?.timeoutMs, 'externalProvider.timeoutMs');
+      const retainTimeoutMs = assertFiniteOptionalNumber(extRaw?.retainTimeoutMs, 'externalProvider.retainTimeoutMs');
       const prefetchTimeoutMs = assertFiniteOptionalNumber(extRaw?.prefetchTimeoutMs, 'externalProvider.prefetchTimeoutMs');
       const saved = deps.db.saveMemoryConfig({
         ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
@@ -602,6 +603,7 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
                 ...(extRaw.clearApiKey === true ? { clearApiKey: true } : {}),
                 ...(typeof extRaw.namespace === 'string' ? { namespace: extRaw.namespace } : {}),
                 ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                ...(retainTimeoutMs !== undefined ? { retainTimeoutMs } : {}),
                 ...(typeof extRaw.allowLocalhost === 'boolean' ? { allowLocalhost: extRaw.allowLocalhost } : {}),
                 ...(typeof extRaw.allowPrivateNetworks === 'boolean' ? { allowPrivateNetworks: extRaw.allowPrivateNetworks } : {}),
                 ...(typeof extRaw.pluginId === 'string' ? { pluginId: extRaw.pluginId } : {}),
@@ -680,6 +682,7 @@ export async function handleAdminMigrateMemoryRoutes(ctx: AdminRouteContext): Pr
         apiKeyMasked: '',
         namespace: typeof body.namespace === 'string' ? body.namespace : saved.namespace,
         timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : saved.timeoutMs,
+        retainTimeoutMs: typeof body.retainTimeoutMs === 'number' ? body.retainTimeoutMs : saved.retainTimeoutMs,
         allowLocalhost: typeof body.allowLocalhost === 'boolean' ? body.allowLocalhost : saved.allowLocalhost,
         allowPrivateNetworks:
           typeof body.allowPrivateNetworks === 'boolean' ? body.allowPrivateNetworks : saved.allowPrivateNetworks,

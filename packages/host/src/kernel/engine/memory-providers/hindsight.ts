@@ -3,15 +3,19 @@ import type { DnsLookupFn } from '../../../util/ssrf.js';
 import { resolveBaseUrl } from './config.js';
 import { scopeAllowedForWrite } from './persistence.js';
 import {
+  dedupeHindsightHits,
   effectiveScopeForQuery,
-  extractHitsFromArray,
   mergeScopedHits,
   resolveScopedOutcomes,
   runScopedRecallBranch,
   type ScopedRecallOutcome,
 } from './recall.js';
-import { safeJsonRequest, type FetchFn } from './transport.js';
+import { errorTagFromException, safeJsonRequest, type FetchFn } from './transport.js';
 import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.js';
+
+const MAX_CONFIGURED_BANKS_PER_FETCH = 2048;
+const configuredObservationBanks = new WeakMap<FetchFn, Set<string>>();
+const pendingObservationConfigs = new WeakMap<FetchFn, Map<string, Promise<void>>>();
 
 export class HindsightAdapter implements ExternalMemoryProviderAdapter {
   readonly kind: ExternalMemoryProviderKind = 'hindsight';
@@ -39,6 +43,61 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
     return encodeURIComponent(`${prefix}${scope}:${id}`);
   }
 
+  private bankCacheKey(bank: string): string {
+    return `${this.baseUrl}::${bank}`;
+  }
+
+  private clearBankObservationConfigured(bank: string): void {
+    configuredObservationBanks.get(this.fetchImpl)?.delete(this.bankCacheKey(bank));
+  }
+
+  private ensureBankObservationsDisabled(bank: string): Promise<void> {
+    const cacheKey = this.bankCacheKey(bank);
+    let configured = configuredObservationBanks.get(this.fetchImpl);
+    if (configured?.has(cacheKey)) return Promise.resolve();
+    if (!configured) {
+      configured = new Set<string>();
+      configuredObservationBanks.set(this.fetchImpl, configured);
+    }
+
+    let pending = pendingObservationConfigs.get(this.fetchImpl);
+    if (!pending) {
+      pending = new Map<string, Promise<void>>();
+      pendingObservationConfigs.set(this.fetchImpl, pending);
+    }
+    const existing = pending.get(cacheKey);
+    if (existing) return existing;
+
+    const work = (async () => {
+      try {
+        const res = await safeJsonRequest({
+          url: `${this.baseUrl}/v1/default/banks/${bank}/config`,
+          method: 'PATCH',
+          headers: this.headers(),
+          body: { updates: { enable_observations: false } },
+          timeoutMs: Math.min(5000, this.config.timeoutMs || 5000),
+          allowLocalhost: this.config.allowLocalhost,
+          allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
+          fetchImpl: this.fetchImpl,
+          lookupFn: this.lookupFn,
+        });
+        if (res.ok) {
+          if (configured!.size >= MAX_CONFIGURED_BANKS_PER_FETCH) {
+            const oldest = configured!.values().next().value;
+            if (oldest !== undefined) configured!.delete(oldest);
+          }
+          configured!.add(cacheKey);
+        }
+      } catch {
+        // Best-effort bank config update: never block recall or retain
+      } finally {
+        pending!.delete(cacheKey);
+      }
+    })();
+    pending.set(cacheKey, work);
+    return work;
+  }
+
   async testConnection(signal?: AbortSignal) {
     const t0 = Date.now();
     const bank = encodeURIComponent(this.config.namespace || 'rokbot');
@@ -59,7 +118,9 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         ok: res.ok,
         latencyMs: Date.now() - t0,
         statusCode: res.status,
-        detail: res.ok ? 'Connected to Hindsight' : `HTTP ${res.status}: ${res.text.slice(0, 160)}`,
+        detail: res.ok
+          ? 'Connected to Hindsight (read-only recall probe OK)'
+          : `HTTP ${res.status}: ${res.text.slice(0, 160)}`,
       };
     } catch (err) {
       return {
@@ -84,8 +145,9 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
     const branchTimeoutMs = opts?.isPrefetch ? params.timeoutMs : undefined;
     const runRecall = async (peerScope: 'agent' | 'user', rawId: string): Promise<ScopedRecallOutcome> => {
       try {
+        const bank = this.bankFor(peerScope, rawId);
         const res = await safeJsonRequest({
-          url: `${this.baseUrl}/v1/default/banks/${this.bankFor(peerScope, rawId)}/memories/recall`,
+          url: `${this.baseUrl}/v1/default/banks/${bank}/memories/recall`,
           method: 'POST',
           headers: this.headers(),
           body: { query: params.query, budget, max_tokens: maxTokens },
@@ -98,6 +160,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         });
         if (res.status === 404) return { status: 'ok', hits: [] };
         if (!res.ok) return { status: 'error', hits: [] };
+        void this.ensureBankObservationsDisabled(bank);
         const arr = Array.isArray(res.data)
           ? res.data
           : Array.isArray((res.data as { results?: unknown[]; memories?: unknown[] } | null)?.results)
@@ -107,7 +170,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
               : [];
         return {
           status: 'ok',
-          hits: extractHitsFromArray(arr, this.kind, limit, { scope: peerScope }).slice(0, limit),
+          hits: dedupeHindsightHits(arr, this.kind, limit, { scope: peerScope }).slice(0, limit),
         };
       } catch {
         return { status: 'error', hits: [] };
@@ -165,13 +228,16 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
             };
           }),
         },
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: this.config.retainTimeoutMs ?? 60_000,
         allowLocalhost: this.config.allowLocalhost,
         allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
       });
+      if (res.ok) {
+        void this.ensureBankObservationsDisabled(bank);
+      }
       return {
         ok: res.ok,
         written: res.ok ? params.items.length : 0,
@@ -181,7 +247,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
       return {
         ok: false,
         written: 0,
-        error: err instanceof Error ? err.name : 'unknown_error',
+        error: errorTagFromException(err),
       };
     }
   }
@@ -227,6 +293,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
     if (!ownerId) return { ok: true, deleted: 0 };
     try {
       const bank = this.bankFor(params.scope, ownerId);
+      this.clearBankObservationConfigured(bank);
       const res = await safeJsonRequest({
         url: `${this.baseUrl}/v1/default/banks/${bank}`,
         method: 'DELETE',

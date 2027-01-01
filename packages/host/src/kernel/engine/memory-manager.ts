@@ -90,6 +90,7 @@ export class MemoryRuntimeManager {
         cfg.apiKeyMasked,
         cfg.namespace,
         cfg.timeoutMs,
+        cfg.retainTimeoutMs,
         cfg.allowLocalhost,
         cfg.allowPrivateNetworks,
         cfg.headers,

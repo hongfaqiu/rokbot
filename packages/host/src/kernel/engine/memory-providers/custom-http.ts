@@ -3,7 +3,7 @@ import type { DnsLookupFn } from '../../../util/ssrf.js';
 import { resolveBaseUrl, resolveCustomEndpoints } from './config.js';
 import { scopeAllowedForWrite } from './persistence.js';
 import { effectiveScopeForQuery, extractHitsFromArray } from './recall.js';
-import { safeJsonRequest, type FetchFn } from './transport.js';
+import { errorTagFromException, safeJsonRequest, type FetchFn } from './transport.js';
 import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.js';
 
 export class CustomHttpMemoryAdapter implements ExternalMemoryProviderAdapter {
@@ -134,16 +134,20 @@ export class CustomHttpMemoryAdapter implements ExternalMemoryProviderAdapter {
           namespace: this.config.namespace || undefined,
           items: params.items,
         },
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: this.config.retainTimeoutMs ?? 60_000,
         allowLocalhost: this.config.allowLocalhost,
         allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
       });
-      return { ok: res.ok, written: res.ok ? params.items.length : 0 };
-    } catch {
-      return { ok: false, written: 0 };
+      return {
+        ok: res.ok,
+        written: res.ok ? params.items.length : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return { ok: false, written: 0, error: errorTagFromException(err) };
     }
   }
 
@@ -233,7 +237,7 @@ export class CustomHttpMemoryAdapter implements ExternalMemoryProviderAdapter {
           userText: params.userText,
           assistantText: params.assistantText,
         },
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: this.config.retainTimeoutMs ?? 60_000,
         allowLocalhost: this.config.allowLocalhost,
         allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,

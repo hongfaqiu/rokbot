@@ -7,7 +7,8 @@ import { EventBus } from '../src/events/bus.js';
 import { HybridMemoryEngine, MemoryExtractionController } from '../src/kernel/engine/index.js';
 import { MemoryRuntimeManager } from '../src/kernel/engine/memory-manager.js';
 import { createExternalMemoryProvider } from '../src/kernel/engine/memory-providers.js';
-import { safeJsonRequest } from '../src/kernel/engine/memory-providers/transport.js';
+import { safeJsonRequest, combinedSignal } from '../src/kernel/engine/memory-providers/transport.js';
+import { dedupeHindsightHits } from '../src/kernel/engine/memory-providers/recall.js';
 import { ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS } from '../src/server/admin-ui/capabilities/webhooks-memory.js';
 import { createHostServer } from '../src/server/app.js';
 import { HostDatabase } from '../src/storage/db.js';
@@ -112,8 +113,12 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
   it('#756: Hindsight retain() sends tags at top level and keeps metadata as string map', async () => {
     const captured: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
     const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      captured.push({ url: String(input), method: init?.method ?? 'GET', body });
+      if (!(url.endsWith('/config') && method === 'PATCH')) {
+        captured.push({ url, method, body });
+      }
       return Response.json({ success: true, items_count: 2 });
     }) as unknown as typeof fetch;
 
@@ -173,8 +178,12 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
     const captured: Array<{ url: string; body: Record<string, unknown> }> = [];
     let forceStatus = 200;
     const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      captured.push({ url: String(input), body });
+      if (!(url.endsWith('/config') && method === 'PATCH')) {
+        captured.push({ url, body });
+      }
       if (forceStatus !== 200) {
         return new Response(
           JSON.stringify({
@@ -249,8 +258,12 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
       score: 1 - idx * 0.05,
     }));
     const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      requests.push({ url: String(input), body });
+      if (!(url.endsWith('/config') && method === 'PATCH')) {
+        requests.push({ url, body });
+      }
       return Response.json({ results: mockResults });
     }) as unknown as typeof fetch;
 
@@ -617,7 +630,9 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
       const url = String(input);
       const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      calls.push({ url, method, body });
+      if (!(url.endsWith('/config') && method === 'PATCH')) {
+        calls.push({ url, method, body });
+      }
       if (url.endsWith('/memories/recall')) {
         return Response.json({
           results: Array.from({ length: 14 }, (_, i) => ({
@@ -710,7 +725,9 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
       const url = String(input);
       const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      requests.push({ url, method, body });
+      if (!(url.endsWith('/config') && method === 'PATCH')) {
+        requests.push({ url, method, body });
+      }
       if (method === 'DELETE') {
         return new Response(JSON.stringify(deletePayload), {
           status: deleteStatus,
@@ -1342,5 +1359,235 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
     const extPostIdx = calls.findIndex((c) => c.method === 'POST' && c.url.endsWith('/memories'));
     expect(extPostIdx).toBeGreaterThan(extDelOldIdx);
     void admin;
+  });
+
+  it('#770: Hindsight disables enable_observations once per bank (idempotent, non-blocking), deduplicates observation vs world hits, and renders Admin UI tip', async () => {
+    const configPatches: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let failConfigPatch = true;
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.endsWith('/config') && method === 'PATCH') {
+        configPatches.push({ url, body });
+        if (failConfigPatch) {
+          return new Response('config endpoint error', { status: 500 });
+        }
+        return Response.json({ ok: true });
+      }
+      if (url.endsWith('/memories/recall')) {
+        return Response.json({
+          results: [
+            {
+              id: 'obs-1',
+              fact_type: 'observation',
+              document_id: null,
+              text: '用户的 macOS 用户路径为 /Users/jambo。',
+              score: 0.95,
+            },
+            {
+              id: 'world-1',
+              fact_type: 'world',
+              document_id: 'mem-1',
+              text: '用户的 macOS 用户路径为 /Users/jambo；其下载目录中放有项目资源 | Where: macOS | Involving: user',
+              score: 0.91,
+            },
+            {
+              id: 'obs-2',
+              fact_type: 'observation',
+              document_id: null,
+              text: '下载目录中的 temp 目录由用户自行决定处理，不代为整理。',
+              score: 0.89,
+            },
+            {
+              id: 'world-2',
+              fact_type: 'world',
+              document_id: 'mem-2',
+              text: '用户要求下载目录中的 nabu-flash 保持不动，temp 目录由用户自行决定处理 | Where: 下载目录',
+              score: 0.86,
+            },
+            {
+              id: 'world-3',
+              fact_type: 'experience',
+              document_id: 'mem-3',
+              text: 'RokBot 退票手续费每张 23 元',
+              score: 0.82,
+            },
+          ],
+        });
+      }
+      return Response.json({ success: true });
+    }) as unknown as typeof fetch;
+
+    const cfg = ExternalMemoryProviderConfigSchema.parse({
+      provider: 'hindsight',
+      mode: 'recall_and_write',
+      baseUrl: 'https://hindsight.example.com',
+      namespace: 'rokbot',
+      allowLocalhost: false,
+    });
+    const lookupPublic = async () => [{ address: '93.184.216.34', family: 4 }];
+    const adapter = createExternalMemoryProvider(cfg, 'hs-key', { fetchImpl: mockFetch, lookupFn: lookupPublic })!;
+
+    // 1. Failing PATCH /config must NOT block retain() or recall()
+    const retainRes = await adapter.retain({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      items: [{ id: 'mem-1', content: 'Remember path', category: 'fact' }],
+    });
+    expect(retainRes.ok).toBe(true);
+    await vi.waitFor(() => expect(configPatches).toHaveLength(1));
+    expect(configPatches[0]!).toEqual({
+      url: 'https://hindsight.example.com/v1/default/banks/rokbot%3Aagent%3Aa1/config',
+      body: { updates: { enable_observations: false } },
+    });
+
+    // 2. Previous PATCH failed (500), so next recall retries PATCH once; once 200 OK, subsequent calls do NOT re-PATCH
+    failConfigPatch = false;
+    const hits = await adapter.recall({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      query: 'macOS',
+      limit: 3,
+    });
+    await vi.waitFor(() => expect(configPatches).toHaveLength(2));
+    // All 3 distinct facts fit inside limit=3 because observations were deduplicated against world hits
+    expect(hits.map((h) => h.id)).toEqual(['world-1', 'world-2', 'world-3']);
+
+    // Even creating a fresh adapter instance with the same fetchImpl reuses the per-fetch configured bank cache
+    const adapter2 = createExternalMemoryProvider(cfg, 'hs-key', { fetchImpl: mockFetch, lookupFn: lookupPublic })!;
+    await adapter2.recall({ userId: 'u1', agentId: 'a1', scope: 'agent', query: 'macOS', limit: 3 });
+    await adapter2.retain({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      items: [{ id: 'mem-2', content: 'Another note', category: 'fact' }],
+    });
+    expect(configPatches).toHaveLength(2);
+
+    // 3. Direct dedupeHindsightHits handles document_id-only (missing fact_type) and keeps distinct items
+    const docIdDeduped = dedupeHindsightHits(
+      [
+        { id: 'o1', document_id: null, text: 'User prefers dark mode in VS Code.' },
+        { id: 'w1', document_id: 'mem-dark', text: 'User prefers dark mode in VS Code | Where: editor' },
+        { id: 'w2', document_id: 'mem-coffee', text: 'User drinks black coffee every morning' },
+      ],
+      'hindsight',
+      5,
+    );
+    expect(docIdDeduped.map((h) => h.id)).toEqual(['w1', 'w2']);
+
+    // 4. Admin UI shows Hindsight tip
+    expect(ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS).toContain('memExtHindsightTip');
+    expect(ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS).toContain('enable_observations');
+  });
+
+  it('#771: retainTimeoutMs defaults to 60000 (up to 120000), retain uses retainTimeoutMs while recall uses timeoutMs, and timeout logs sanitized warning', async () => {
+    const parsedDefault = ExternalMemoryProviderConfigSchema.parse({});
+    expect(parsedDefault.timeoutMs).toBe(15000);
+    expect(parsedDefault.retainTimeoutMs).toBe(60000);
+
+    // 1. combinedSignal supports > 30000ms (up to 120000ms)
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    combinedSignal(60_000);
+    expect(timeoutSpy).toHaveBeenLastCalledWith(60_000);
+    combinedSignal(150_000);
+    expect(timeoutSpy).toHaveBeenLastCalledWith(120_000);
+
+    // 2. HindsightAdapter.retain uses retainTimeoutMs while recall uses timeoutMs
+    const okFetch = vi.fn(async () => Response.json({ success: true, results: [] })) as unknown as typeof fetch;
+    const cfg = ExternalMemoryProviderConfigSchema.parse({
+      provider: 'hindsight',
+      mode: 'recall_and_write',
+      baseUrl: 'https://hindsight.example.com',
+      timeoutMs: 11_000,
+      retainTimeoutMs: 75_000,
+      allowLocalhost: false,
+    });
+    const lookupPublic = async () => [{ address: '93.184.216.34', family: 4 }];
+    const adapter = createExternalMemoryProvider(cfg, 'hs-key', { fetchImpl: okFetch, lookupFn: lookupPublic })!;
+
+    timeoutSpy.mockClear();
+    await adapter.recall({ userId: 'u1', agentId: 'a1', scope: 'agent', query: 'q', limit: 3 });
+    expect(timeoutSpy).toHaveBeenCalledWith(11_000);
+
+    timeoutSpy.mockClear();
+    await adapter.retain({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      items: [{ id: 'mem-r1', content: 'Long LLM extraction item', category: 'fact' }],
+    });
+    expect(timeoutSpy).toHaveBeenCalledWith(75_000);
+
+    // testConnection notes read-only recall probe
+    const testRes = await adapter.testConnection();
+    expect(testRes.ok).toBe(true);
+    expect(testRes.detail).toContain('read-only recall probe');
+
+    // 3. retainBestEffort logs sanitized warning when retain throws TimeoutError
+    timeoutSpy.mockRestore();
+    const { db, admin, agent } = createTempDb();
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        retainTimeoutMs: 5000,
+      },
+    });
+    const timeoutFetch = vi.fn(async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }) as unknown as typeof fetch;
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: timeoutFetch,
+      lookupFn: lookupPublic,
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await mgr.retainBestEffort({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      items: [{ id: 'mem-t1', content: 'super-secret-retained-text', category: 'fact' }],
+    });
+    expect(warnSpy).toHaveBeenCalled();
+    const warnLine = warnSpy.mock.calls.map((c) => String(c[0])).find((w) => w.includes('external retain failed'));
+    expect(warnLine).toBeDefined();
+    expect(warnLine).toContain('provider=hindsight');
+    expect(warnLine).toContain('error=TimeoutError');
+    expect(warnLine).not.toContain('super-secret-retained-text');
+
+    // 4. Admin /memory/config validates & persists retainTimeoutMs, and Admin UI renders memExtRetainTimeout
+    const { server, adminHeaders } = await bootTestServer();
+    const putBad = await fetch(`${server.url}/admin/api/memory/config`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ externalProvider: { retainTimeoutMs: null } }),
+    });
+    expect(putBad.status).toBe(400);
+
+    const putOk = await fetch(`${server.url}/admin/api/memory/config`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        externalProvider: {
+          provider: 'hindsight',
+          timeoutMs: 15000,
+          retainTimeoutMs: 90000,
+        },
+      }),
+    });
+    expect(putOk.status).toBe(200);
+    const saved = (await putOk.json()) as { config: { externalProvider: { retainTimeoutMs: number; timeoutMs: number } } };
+    expect(saved.config.externalProvider.retainTimeoutMs).toBe(90000);
+    expect(saved.config.externalProvider.timeoutMs).toBe(15000);
+    expect(ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS).toContain('memExtRetainTimeout');
+    expect(ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS).toContain('retainTimeoutMs');
   });
 });

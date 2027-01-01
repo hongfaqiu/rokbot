@@ -31,9 +31,20 @@ function isDnsResolutionError(err: unknown): boolean {
   );
 }
 
+const MAX_EXTERNAL_MEMORY_TIMEOUT_MS = 120_000;
+
+export function errorTagFromException(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const e = err as { code?: unknown; name?: unknown };
+    if (typeof e.code === 'string' && e.code.trim()) return e.code.trim();
+    if (typeof e.name === 'string' && e.name.trim()) return e.name.trim();
+  }
+  return err instanceof Error && err.name ? err.name : 'unknown_error';
+}
+
 export function combinedSignal(timeoutMs: number = DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS, external?: AbortSignal): AbortSignal {
   const raw = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS;
-  const clamped = Math.min(30_000, Math.max(200, raw));
+  const clamped = Math.min(MAX_EXTERNAL_MEMORY_TIMEOUT_MS, Math.max(200, raw));
   const timer = AbortSignal.timeout(clamped);
   if (!external) return timer;
   if (typeof AbortSignal.any === 'function') {

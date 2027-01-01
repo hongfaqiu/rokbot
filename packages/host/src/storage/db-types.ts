@@ -106,6 +106,7 @@ export interface RawMemoryConfig {
     apiKeyMasked?: string;
     namespace: string;
     timeoutMs: number;
+    retainTimeoutMs: number;
     allowLocalhost: boolean;
     allowPrivateNetworks: boolean;
     headers: Record<string, string>;

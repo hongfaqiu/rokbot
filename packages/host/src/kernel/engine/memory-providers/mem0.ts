@@ -10,7 +10,7 @@ import {
   runScopedRecallBranch,
   type ScopedRecallOutcome,
 } from './recall.js';
-import { safeJsonRequest, type FetchFn } from './transport.js';
+import { errorTagFromException, safeJsonRequest, type FetchFn } from './transport.js';
 import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.js';
 
 export class Mem0Adapter implements ExternalMemoryProviderAdapter {
@@ -149,16 +149,20 @@ export class Mem0Adapter implements ExternalMemoryProviderAdapter {
           ...(params.scope === 'agent' ? { agent_id: params.agentId } : {}),
           metadata: { source: 'rokbot', scope: params.scope, categories: [...new Set(params.items.map((i) => i.category))] },
         },
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: this.config.retainTimeoutMs ?? 60_000,
         allowLocalhost: this.config.allowLocalhost,
         allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
       });
-      return { ok: res.ok, written: res.ok ? params.items.length : 0 };
-    } catch {
-      return { ok: false, written: 0 };
+      return {
+        ok: res.ok,
+        written: res.ok ? params.items.length : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return { ok: false, written: 0, error: errorTagFromException(err) };
     }
   }
 
@@ -230,7 +234,7 @@ export class Mem0Adapter implements ExternalMemoryProviderAdapter {
           ...(params.scope === 'agent' ? { agent_id: params.agentId } : {}),
           metadata: { source: 'rokbot', scope: params.scope, event: 'sync_turn' },
         },
-        timeoutMs: this.config.timeoutMs,
+        timeoutMs: this.config.retainTimeoutMs ?? 60_000,
         allowLocalhost: this.config.allowLocalhost,
         allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
         signal: params.signal,
