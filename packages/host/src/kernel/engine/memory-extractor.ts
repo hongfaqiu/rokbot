@@ -228,6 +228,25 @@ export class MemoryExtractionController {
       : ownerAgentId;
   }
 
+  private hasInFlightExtractForAgent(agentId: string): boolean {
+    for (const key of this.inFlightExtract.keys()) {
+      if (this.matchesScopedKey(key, agentId)) return true;
+    }
+    return false;
+  }
+
+  private findInFlightForAgent(agentId: string, opts?: { includeWorker?: boolean }): Promise<unknown> | undefined {
+    for (const [key, pending] of this.inFlightExtract.entries()) {
+      if (this.matchesScopedKey(key, agentId)) return pending;
+    }
+    const dream = this.inFlightDream.get(agentId);
+    if (dream) return dream;
+    if (opts?.includeWorker) {
+      return this.inFlightWorkerExtract.get(agentId);
+    }
+    return undefined;
+  }
+
   pruneAgent(agentId: string): void {
     for (const [key, timer] of [...this.debounceTimers.entries()]) {
       if (!this.matchesScopedKey(key, agentId)) continue;
@@ -813,8 +832,9 @@ export class MemoryExtractionController {
     const extractKey = this.resolveScopedExtractKey(ownerAgentId, transcriptAgentId);
     if (
       this.inFlightExtract.has(extractKey) ||
-      this.inFlightExtract.has(ownerAgentId) ||
-      this.inFlightDream.has(ownerAgentId)
+      this.hasInFlightExtractForAgent(ownerAgentId) ||
+      this.inFlightDream.has(ownerAgentId) ||
+      this.inFlightWorkerExtract.has(ownerAgentId)
     ) {
       return { ok: true, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'in_flight' };
     }
@@ -1133,7 +1153,7 @@ export class MemoryExtractionController {
           await raceWithAbort(prevQueue.then(() => undefined, () => undefined), ac.signal);
         }
         while (!this.stopped && !isExpectedAbort()) {
-          const pending = this.inFlightExtract.get(params.agentId) ?? this.inFlightDream.get(params.agentId);
+          const pending = this.findInFlightForAgent(params.agentId);
           if (!pending) break;
           await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
         }
@@ -1330,7 +1350,7 @@ export class MemoryExtractionController {
     t.unref?.();
     try {
       while (!this.stopped && !ac.signal.aborted) {
-        const pending = this.inFlightExtract.get(agentId) ?? this.inFlightDream.get(agentId);
+        const pending = this.findInFlightForAgent(agentId, { includeWorker: true });
         if (!pending) break;
         const waited = await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
         if (waited.aborted) return;
@@ -1378,7 +1398,7 @@ export class MemoryExtractionController {
     t.unref?.();
     try {
       while (!this.stopped && !ac.signal.aborted) {
-        const pending = this.inFlightExtract.get(agentId) ?? this.inFlightDream.get(agentId);
+        const pending = this.findInFlightForAgent(agentId, { includeWorker: true });
         if (!pending) break;
         const waited = await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
         if (waited.aborted) return;
@@ -1427,15 +1447,15 @@ export class MemoryExtractionController {
 
     for (const agent of allAgents) {
       if (this.stopped || !this.isDbOpen()) break;
-      if (this.inFlightDream.has(agent.id) || this.inFlightExtract.has(agent.id)) {
+      if (this.findInFlightForAgent(agent.id, { includeWorker: true })) {
         if (!params.force) continue;
-        while (!this.stopped && (this.inFlightDream.has(agent.id) || this.inFlightExtract.has(agent.id))) {
-          const pending = this.inFlightDream.get(agent.id) ?? this.inFlightExtract.get(agent.id);
+        while (!this.stopped) {
+          const pending = this.findInFlightForAgent(agent.id, { includeWorker: true });
           if (!pending) break;
           await pending.catch(() => undefined);
         }
         if (this.stopped || !this.isDbOpen()) break;
-        if (this.inFlightDream.has(agent.id) || this.inFlightExtract.has(agent.id)) continue;
+        if (this.findInFlightForAgent(agent.id, { includeWorker: true })) continue;
       }
       if (!params.force) {
         const backoff = this.dreamBackoffByAgent.get(agent.id);
