@@ -1012,6 +1012,7 @@ export class AgentKernel {
       getLastUserTurnAtMs: (id) => this.backgroundWakeups.getLastUserTurnAtMs(id),
       onBackgroundJobReported: (id, jobId) => this.backgroundWakeups.markJobReported(id, jobId),
       listSubagents: (id) => this.listSubagents(id),
+      getSubagent: (id) => this.subagents.getSubagent(id),
       idleCompaction: this.idleCompaction, memoryExtractor: this.memoryExtractor, memoryManager: this.memoryManager,
       voice: this.voice, voiceActivity: this.voiceActivity,
       scheduleGoalRound: (...args) => this.scheduleGoalRound(...args),

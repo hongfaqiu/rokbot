@@ -204,6 +204,7 @@ export class MemoryExtractionController {
       if (
         oldestKey === key ||
         this.inFlightExtract.has(oldestKey) ||
+        this.inFlightWorkerExtract.has(oldestKey) ||
         this.inFlightDream.has(oldestKey) ||
         this.debounceTimers.has(oldestKey)
       ) {
@@ -226,6 +227,110 @@ export class MemoryExtractionController {
     return transcriptAgentId && transcriptAgentId !== ownerAgentId
       ? `${transcriptAgentId}::${ownerAgentId}`
       : ownerAgentId;
+  }
+
+  private findInFlightForOwner(
+    ownerAgentId: string,
+    opts: { includeExtract?: boolean; includeWorker?: boolean; includeDream?: boolean } = {},
+  ): Promise<unknown> | undefined {
+    const includeExtract = opts.includeExtract !== false;
+    const includeWorker = opts.includeWorker !== false;
+    const includeDream = opts.includeDream !== false;
+    if (includeExtract) {
+      for (const [key, p] of this.inFlightExtract.entries()) {
+        if (this.matchesScopedKey(key, ownerAgentId)) return p;
+      }
+    }
+    if (includeWorker) {
+      const wp = this.inFlightWorkerExtract.get(ownerAgentId);
+      if (wp) return wp;
+    }
+    if (includeDream) {
+      const dp = this.inFlightDream.get(ownerAgentId);
+      if (dp) return dp;
+    }
+    return undefined;
+  }
+
+  private async awaitInFlightForOwner(
+    ownerAgentId: string,
+    signal: AbortSignal,
+    opts?: { includeExtract?: boolean; includeWorker?: boolean; includeDream?: boolean },
+  ): Promise<boolean> {
+    while (!this.stopped && !signal.aborted) {
+      const pending = this.findInFlightForOwner(ownerAgentId, opts);
+      if (!pending) return true;
+      const waited = await raceWithAbort(pending.then(() => undefined, () => undefined), signal);
+      if (waited.aborted) return false;
+    }
+    return false;
+  }
+
+  private async extractGroupMembersIncremental(
+    groupId: string,
+    opts: {
+      force?: boolean;
+      source?: 'auto_extract' | 'pre_compaction' | 'manual_extract';
+      topicEpoch?: number;
+      signal?: AbortSignal;
+      respectMemberLearnPolicy?: boolean;
+      awaitInFlight?: boolean;
+    } = {},
+  ): Promise<MemoryExtractResult> {
+    if (this.stopped || opts.signal?.aborted) {
+      return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: this.stopped ? 'stopped' : 'aborted' };
+    }
+    const memberIds = (this.deps.db.getGroupMemberIds?.(groupId) ?? []).filter(
+      (memberId) => !opts.respectMemberLearnPolicy || this.deps.db.getAgentMemoryPolicy(memberId).learnEnabled,
+    );
+    if (memberIds.length === 0) {
+      return { ok: true, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'no_members' };
+    }
+    let ok = true;
+    let added = 0;
+    let superseded = 0;
+    let reinforced = 0;
+    let archived = 0;
+    let lastSkippedReason: string | undefined;
+    const waitSignal = opts.signal ?? new AbortController().signal;
+    for (const memberId of memberIds) {
+      if (this.stopped || opts.signal?.aborted) {
+        ok = false;
+        lastSkippedReason = this.stopped ? 'stopped' : 'aborted';
+        break;
+      }
+      if (opts.awaitInFlight) {
+        const ready = await this.awaitInFlightForOwner(memberId, waitSignal);
+        if (!ready || !this.isDbOpen()) {
+          ok = false;
+          lastSkippedReason = this.stopped ? 'stopped' : !this.isDbOpen() ? 'db_closed' : 'aborted';
+          break;
+        }
+      }
+      const res = await this.extractIncrementalForAgent(memberId, {
+        force: opts.force,
+        source: opts.source,
+        topicEpoch: opts.topicEpoch,
+        signal: opts.signal,
+        transcriptAgentId: groupId,
+      });
+      if (!res.ok) ok = false;
+      added += res.added;
+      superseded += res.superseded;
+      reinforced += res.reinforced;
+      archived += res.archived;
+      if (res.skippedReason) lastSkippedReason = res.skippedReason;
+    }
+    return {
+      ok,
+      added,
+      superseded,
+      reinforced,
+      archived,
+      ...(added + superseded + reinforced + archived === 0 && lastSkippedReason
+        ? { skippedReason: lastSkippedReason }
+        : {}),
+    };
   }
 
   pruneAgent(agentId: string): void {
@@ -810,14 +915,6 @@ export class MemoryExtractionController {
     const transcriptAgentId =
       opts.transcriptAgentId && opts.transcriptAgentId !== ownerAgentId ? opts.transcriptAgentId : ownerAgentId;
     const isGroupTranscript = transcriptAgentId !== ownerAgentId;
-    const extractKey = this.resolveScopedExtractKey(ownerAgentId, transcriptAgentId);
-    if (
-      this.inFlightExtract.has(extractKey) ||
-      this.inFlightExtract.has(ownerAgentId) ||
-      this.inFlightDream.has(ownerAgentId)
-    ) {
-      return { ok: true, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'in_flight' };
-    }
     if (!this.isDbOpen()) {
       return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'db_closed' };
     }
@@ -826,6 +923,13 @@ export class MemoryExtractionController {
     if (!agent || !transcriptAgent) {
       this.pruneAgent(ownerAgentId);
       return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'agent_not_found' };
+    }
+    if (!isGroupTranscript && agent.isGroup) {
+      return this.extractGroupMembersIncremental(agent.id, opts);
+    }
+    const extractKey = this.resolveScopedExtractKey(ownerAgentId, transcriptAgentId);
+    if (this.inFlightExtract.has(extractKey) || this.findInFlightForOwner(ownerAgentId)) {
+      return { ok: true, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: 'in_flight' };
     }
     const isGroupContext = Boolean(transcriptAgent.isGroup || agent.isGroup);
     const cfg = this.deps.db.getMemoryConfigRaw();
@@ -1133,7 +1237,11 @@ export class MemoryExtractionController {
           await raceWithAbort(prevQueue.then(() => undefined, () => undefined), ac.signal);
         }
         while (!this.stopped && !isExpectedAbort()) {
-          const pending = this.inFlightExtract.get(params.agentId) ?? this.inFlightDream.get(params.agentId);
+          const pending = this.findInFlightForOwner(params.agentId, {
+            includeExtract: true,
+            includeWorker: false,
+            includeDream: true,
+          });
           if (!pending) break;
           await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
         }
@@ -1317,11 +1425,18 @@ export class MemoryExtractionController {
     return promise;
   }
 
-  async flushBeforeCompaction(agentId: string, opts?: { signal?: AbortSignal }): Promise<void> {
+  async flushBeforeCompaction(
+    agentId: string,
+    opts?: { signal?: AbortSignal; transcriptAgentId?: string },
+  ): Promise<void> {
     if (this.stopped || opts?.signal?.aborted || !this.isDbOpen()) return;
     const cfg = this.deps.db.getMemoryConfigRaw();
     const policy = this.deps.db.getAgentMemoryPolicy(agentId);
     if (!policy.learnEnabled || !cfg.preCompactionFlush) return;
+    const agent = this.deps.db.getAgentRecord(agentId);
+    if (!agent) return;
+    const isGroupTarget = agent.isGroup && !opts?.transcriptAgentId;
+    if (isGroupTarget && !cfg.extractFromGroupChat) return;
     const ac = new AbortController();
     const untrack = this.trackController(agentId, ac);
     const onExternalAbort = () => ac.abort(opts?.signal?.reason ?? new DOMException('Flush aborted', 'AbortError'));
@@ -1329,17 +1444,30 @@ export class MemoryExtractionController {
     const t = setTimeout(() => ac.abort(new DOMException('Flush timed out', 'TimeoutError')), 15_000);
     t.unref?.();
     try {
-      while (!this.stopped && !ac.signal.aborted) {
-        const pending = this.inFlightExtract.get(agentId) ?? this.inFlightDream.get(agentId);
-        if (!pending) break;
-        const waited = await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
-        if (waited.aborted) return;
+      if (isGroupTarget) {
+        await raceWithAbort(
+          this.extractGroupMembersIncremental(agentId, {
+            force: true,
+            source: 'pre_compaction',
+            signal: ac.signal,
+            respectMemberLearnPolicy: true,
+            awaitInFlight: true,
+          }),
+          ac.signal,
+        );
+      } else {
+        const ready = await this.awaitInFlightForOwner(agentId, ac.signal);
+        if (!ready || !this.isDbOpen()) return;
+        await raceWithAbort(
+          this.extractIncrementalForAgent(agentId, {
+            force: true,
+            source: 'pre_compaction',
+            signal: ac.signal,
+            ...(opts?.transcriptAgentId ? { transcriptAgentId: opts.transcriptAgentId } : {}),
+          }),
+          ac.signal,
+        );
       }
-      if (this.stopped || ac.signal.aborted || !this.isDbOpen()) return;
-      await raceWithAbort(
-        this.extractIncrementalForAgent(agentId, { force: true, source: 'pre_compaction', signal: ac.signal }),
-        ac.signal,
-      );
     } catch {
       // Never block compaction on memory flush failures
     } finally {
@@ -1352,18 +1480,28 @@ export class MemoryExtractionController {
   async flushArchivedTopic(
     agentId: string,
     archivedEpoch: number,
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; transcriptAgentId?: string },
   ): Promise<MemoryExtractResult | void> {
-    const pendingTimer = this.debounceTimers.get(agentId);
-    if (pendingTimer) {
-      clearTimeout(pendingTimer);
-      this.debounceTimers.delete(agentId);
-    }
-    this.setBounded(this.turnsSinceExtract, agentId, 0);
-
-    if (this.stopped || opts?.signal?.aborted || !this.isDbOpen()) return;
+    if (!this.isDbOpen()) return;
     const agent = this.deps.db.getAgentRecord(agentId);
-    if (!agent) return;
+    const isGroupTarget = Boolean(agent?.isGroup && !opts?.transcriptAgentId);
+    const singleKey = this.resolveScopedExtractKey(agentId, opts?.transcriptAgentId);
+    for (const [key, timer] of [...this.debounceTimers.entries()]) {
+      const match = isGroupTarget
+        ? key === agentId || key.startsWith(`${agentId}::`)
+        : key === singleKey;
+      if (!match) continue;
+      clearTimeout(timer);
+      this.debounceTimers.delete(key);
+    }
+    for (const key of [...this.turnsSinceExtract.keys()]) {
+      const match = isGroupTarget
+        ? key === agentId || key.startsWith(`${agentId}::`)
+        : key === singleKey;
+      if (match) this.setBounded(this.turnsSinceExtract, key, 0);
+    }
+
+    if (this.stopped || opts?.signal?.aborted || !agent) return;
     const cfg = this.deps.db.getMemoryConfigRaw();
     const policy = this.deps.db.getAgentMemoryPolicy(agentId);
     if (!policy.learnEnabled || (agent.isGroup && !cfg.extractFromGroupChat) || this.deps.isDemoLlmMode()) {
@@ -1377,18 +1515,28 @@ export class MemoryExtractionController {
     const t = setTimeout(() => ac.abort(new DOMException('Topic archive flush timed out', 'TimeoutError')), 30_000);
     t.unref?.();
     try {
-      while (!this.stopped && !ac.signal.aborted) {
-        const pending = this.inFlightExtract.get(agentId) ?? this.inFlightDream.get(agentId);
-        if (!pending) break;
-        const waited = await raceWithAbort(pending.then(() => undefined, () => undefined), ac.signal);
-        if (waited.aborted) return;
+      if (isGroupTarget) {
+        const outcome = await raceWithAbort(
+          this.extractGroupMembersIncremental(agentId, {
+            force: true,
+            source: 'auto_extract',
+            topicEpoch: archivedEpoch,
+            signal: ac.signal,
+            respectMemberLearnPolicy: true,
+            awaitInFlight: true,
+          }),
+          ac.signal,
+        );
+        return outcome.aborted ? undefined : outcome.value;
       }
-      if (this.stopped || ac.signal.aborted || !this.isDbOpen()) return;
+      const ready = await this.awaitInFlightForOwner(agentId, ac.signal);
+      if (!ready || !this.isDbOpen()) return;
       const outcome = await raceWithAbort(
         this.extractIncrementalForAgent(agentId, {
           force: true,
           source: 'auto_extract',
           topicEpoch: archivedEpoch,
+          ...(opts?.transcriptAgentId ? { transcriptAgentId: opts.transcriptAgentId } : {}),
           signal: ac.signal,
         }),
         ac.signal,
@@ -1427,15 +1575,25 @@ export class MemoryExtractionController {
 
     for (const agent of allAgents) {
       if (this.stopped || !this.isDbOpen()) break;
-      if (this.inFlightDream.has(agent.id) || this.inFlightExtract.has(agent.id)) {
+      if (
+        this.inFlightDream.has(agent.id) ||
+        this.findInFlightForOwner(agent.id, { includeExtract: true, includeWorker: true, includeDream: false })
+      ) {
         if (!params.force) continue;
-        while (!this.stopped && (this.inFlightDream.has(agent.id) || this.inFlightExtract.has(agent.id))) {
-          const pending = this.inFlightDream.get(agent.id) ?? this.inFlightExtract.get(agent.id);
+        while (!this.stopped) {
+          const pending =
+            this.inFlightDream.get(agent.id) ??
+            this.findInFlightForOwner(agent.id, { includeExtract: true, includeWorker: true, includeDream: false });
           if (!pending) break;
           await pending.catch(() => undefined);
         }
         if (this.stopped || !this.isDbOpen()) break;
-        if (this.inFlightDream.has(agent.id) || this.inFlightExtract.has(agent.id)) continue;
+        if (
+          this.inFlightDream.has(agent.id) ||
+          this.findInFlightForOwner(agent.id, { includeExtract: true, includeWorker: true, includeDream: false })
+        ) {
+          continue;
+        }
       }
       if (!params.force) {
         const backoff = this.dreamBackoffByAgent.get(agent.id);

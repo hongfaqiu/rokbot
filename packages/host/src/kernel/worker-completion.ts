@@ -407,7 +407,6 @@ export class WorkerCompletion {
     if (
       record.background &&
       outcome.status === 'done' &&
-      !record.peerDelegation &&
       !this.deps.pendingWorkLedger.shuttingDown &&
       !willWakeParent
     ) {
@@ -558,13 +557,17 @@ export class WorkerCompletion {
     if (!this.deps.memoryExtractor) return;
     const summary = stripThinkTagBlocks(cleanOutcomeText).trim();
     if (!summary) return;
-    const ownerAgentId = record.parentAgentId || record.conversationAgentId;
+    const ownerAgentId =
+      record.peerDelegation?.callerAgentId || record.parentAgentId || record.conversationAgentId;
+    const subagentType = record.peerDelegation
+      ? `peer-internal (${record.peerDelegation.targetAgentName})`
+      : record.subagentType;
     void this.deps.memoryExtractor
       .noteWorkerSettled({
         agentId: ownerAgentId,
         userId: ownerId,
         subagentId: record.id,
-        subagentType: record.subagentType,
+        subagentType,
         taskPrompt: record.prompt,
         summary,
         ...(changedFiles && changedFiles.length > 0 ? { changedFiles: changedFiles.slice(0, 12) } : {}),

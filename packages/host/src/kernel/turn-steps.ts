@@ -587,6 +587,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     }
   }
   let loopBrokeEarly = false;
+  let handedOffOrRequeued = false;
   let allToolsReadOnly = true;
   let lastStepExecutedToolCalls = false;
   let lastStepWasCuaVisual = false;
@@ -1007,6 +1008,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
           ) {
             currentStepSignal = undefined;
             if (isHandoffEligible() && tryHandOffToBackground()) {
+              handedOffOrRequeued = true;
               loopBrokeEarly = true;
               break;
             }
@@ -1023,6 +1025,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
                 originSubagentIds: turnOpts.originSubagentIds,
                 requireVisibleReply: turnOpts.requireVisibleReply,
               });
+              handedOffOrRequeued = true;
               loopBrokeEarly = true;
               break;
             }
@@ -1081,6 +1084,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         ) {
           currentStepSignal = undefined;
           if (isHandoffEligible() && tryHandOffToBackground()) {
+            handedOffOrRequeued = true;
             loopBrokeEarly = true;
             break;
           }
@@ -1097,6 +1101,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
               originSubagentIds: turnOpts.originSubagentIds,
               requireVisibleReply: turnOpts.requireVisibleReply,
             });
+            handedOffOrRequeued = true;
             loopBrokeEarly = true;
             break;
           }
@@ -1221,6 +1226,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
 
       if (batchResult.paused) {
         batch.pause(batchResult);
+        handedOffOrRequeued = true;
         loopBrokeEarly = true;
         break;
       }
@@ -1329,6 +1335,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
             elapsedMs >= autoHandoffMaxElapsedMs);
         if (isHandoffEligible(toolCalls) && (yieldRequested || heavyTrigger)) {
           if (tryHandOffToBackground()) {
+            handedOffOrRequeued = true;
             loopBrokeEarly = true;
             break;
           }
@@ -1438,6 +1445,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   }
   return {
     loopBrokeEarly,
+    handedOffOrRequeued,
     sentState,
     agg,
     allToolsReadOnly,

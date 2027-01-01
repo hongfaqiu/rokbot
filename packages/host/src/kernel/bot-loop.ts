@@ -415,6 +415,7 @@ export async function runBotLoop(
 
   const {
     loopBrokeEarly,
+    handedOffOrRequeued,
     sentState,
     agg,
     allToolsReadOnly,
@@ -443,11 +444,13 @@ export async function runBotLoop(
     userId,
     signal,
     loopBrokeEarly,
+    handedOffOrRequeued,
     isHiddenTurn,
     isCron: turnOpts?.role === 'automation',
     hasVisibleReply,
     visibleReplyText,
     steeredByUser,
+    originSubagentIds: turnOpts?.originSubagentIds,
     lastUserPromptText,
     messages: sentState?.messages ?? messages,
     agg,

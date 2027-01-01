@@ -4,8 +4,11 @@ import { uuid } from '../util/ids.js';
 import {
   canExtractForMemoryContext, estimateChatMessagesSize, evaluateCircuitBreaker, memoryCapabilityFor,
   parseGoalStatusMarker, resolveTurnMemoryContextKind,
-  type IdleCompactionScheduler, type MemoryExtractionController, type MemoryRuntimeManager, type WorkingStateProjector,
+  type IdleCompactionScheduler, type MemoryExtractionController, type MemoryRuntimeManager,
+  type SubagentRecord, type WorkingStateProjector,
 } from './engine/index.js';
+import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
+import { parseWorkerStatusMarker } from './worker-wakeup-policy.js';
 import type { PromptRole } from './prompt/types.js';
 import type { ChatMessage, Usage } from './providers/types.js';
 import type { AutomationRunContext } from './scheduler/types.js';
@@ -23,6 +26,7 @@ interface CompletionDeps {
   workingState: WorkingStateProjector;
   voice: VoiceBridge;
   voiceActivity: VoiceActivity;
+  getSubagent?: (subagentId: string) => SubagentRecord | undefined;
   isAgentAlive: (agentId: string) => boolean;
   scheduleGoalRound: (agentId: string, userId: string, version: number) => void;
   cancelScheduledGoalRound: (agentId: string) => void;
@@ -38,11 +42,13 @@ export function finishBotTurn(deps: CompletionDeps, turn: {
   userId: string;
   signal: AbortSignal;
   loopBrokeEarly: boolean;
+  handedOffOrRequeued?: boolean;
   isHiddenTurn: boolean;
   isCron: boolean;
   hasVisibleReply?: boolean;
   visibleReplyText?: string;
   steeredByUser?: boolean;
+  originSubagentIds?: readonly string[];
   lastUserPromptText: string;
   messages: ChatMessage[];
   agg: Usage;
@@ -74,12 +80,79 @@ export function finishBotTurn(deps: CompletionDeps, turn: {
         ? turnHasVisibleReply
         : Boolean(userPromptForMemory) || (effectiveIsCron && turnHasVisibleReply));
 
-    if (shouldInspectExtraction) {
+    const originSubagentIds = turn.originSubagentIds?.filter(Boolean) ?? [];
+    const shouldExtractSilentOriginWorkers =
+      contextKind === 'hidden' &&
+      !turnHasVisibleReply &&
+      !turn.handedOffOrRequeued &&
+      originSubagentIds.length > 0;
+
+    if (shouldInspectExtraction || shouldExtractSilentOriginWorkers) {
       const assistantPreview =
         (turn.visibleReplyText ?? '').trim() ||
         (turnHasVisibleReply ? deps.voice.getLatestVisibleNonVoiceReplyPreview(convId, 2000) ?? '' : '');
       setImmediate(() => {
         if (!deps.db.db.open || deps.pendingWorkLedger.shuttingDown || !deps.isAgentAlive(convId)) return;
+        if (shouldExtractSilentOriginWorkers) {
+          let activityItems: ReturnType<HostDatabase['listActivityInbox']> | undefined;
+          const findActivityPayload = (sid: string): Record<string, unknown> | undefined => {
+            if (!activityItems) {
+              try {
+                activityItems = deps.db.listActivityInbox(userId, { agentId: convId, limit: 50 });
+              } catch {
+                activityItems = [];
+              }
+            }
+            return activityItems.find((a) => a.payload?.subagentId === sid)?.payload;
+          };
+          for (const subagentId of originSubagentIds) {
+            const live = deps.getSubagent?.(subagentId);
+            const session = deps.db.getSubagentSession(subagentId);
+            const actPayload = findActivityPayload(subagentId);
+            const status = live?.status ?? session?.status ?? (typeof actPayload?.status === 'string' ? actPayload.status : undefined);
+            if (status !== 'done') continue;
+            const rawResult =
+              live?.result ??
+              session?.result ??
+              (typeof actPayload?.summary === 'string' ? actPayload.summary : '');
+            const cleanedSummary = stripThinkTagBlocks(
+              parseWorkerStatusMarker(rawResult).cleanedText || rawResult,
+            ).trim();
+            if (!cleanedSummary) continue;
+            const actPeer = actPayload?.peerDelegation as { callerAgentId?: string; targetAgentName?: string } | undefined;
+            const targetAgentId =
+              live?.peerDelegation?.callerAgentId ||
+              actPeer?.callerAgentId ||
+              live?.parentAgentId ||
+              session?.parentAgentId ||
+              (typeof actPayload?.parentAgentId === 'string' ? actPayload.parentAgentId : undefined) ||
+              ownerAgentId;
+            const subagentType = live?.peerDelegation
+              ? `peer-internal (${live.peerDelegation.targetAgentName})`
+              : actPeer?.targetAgentName
+                ? `peer-internal (${actPeer.targetAgentName})`
+                : live?.subagentType ??
+                  session?.subagentType ??
+                  (typeof actPayload?.subagentType === 'string' ? actPayload.subagentType : 'generalPurpose');
+            const taskPrompt = live?.prompt ?? session?.prompt ?? '';
+            const changedFiles = Array.isArray(actPayload?.changedFiles)
+              ? actPayload.changedFiles.filter((f): f is string => typeof f === 'string').slice(0, 12)
+              : undefined;
+            void deps.memoryExtractor
+              .noteWorkerSettled({
+                agentId: targetAgentId,
+                userId,
+                subagentId,
+                subagentType,
+                taskPrompt,
+                summary: cleanedSummary,
+                ...(changedFiles && changedFiles.length > 0 ? { changedFiles } : {}),
+                isGroup: effectiveIsGroup,
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         try {
           deps.memoryExtractor.noteTurnCompleted({
             agentId: ownerAgentId,
