@@ -293,7 +293,8 @@ export class AgentKernel {
     });
     this.workerCompletion = new WorkerCompletion({
       db, bus, subagents: this.subagents, pendingWorkLedger: this.pendingWorkLedger,
-      idleCompaction: this.idleCompaction, workerResourceLock: this.workerResourceLock,
+      idleCompaction: this.idleCompaction, memoryExtractor: this.memoryExtractor,
+      workerResourceLock: this.workerResourceLock,
       toolSpills: this.toolSpills, observations: this.observations,
       workerActivity: this.workerActivity, voiceActivity: this.voiceActivity,
       turns: this.turns,
