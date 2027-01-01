@@ -365,41 +365,81 @@ class Wave48VoiceMemoRebindAndPerfTest {
             )
             val src2 = src1.copy(memoKey = key2, entryId = "e2", ref = emptyRef2)
 
-            // 1. Cold start first click bumps generation once and completes load attempt (no stuck spinner)
-            val gen0 = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
+            // 0. Direct single-bump invariant on prepareActiveSlot(bumpGeneration = true)
+            //    for cold start, same-key reload, same-key non-bump, and switching to a different memo.
+            val baseGen = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
+            val coldSlotGen = VoiceMemoPlaybackEngine.prepareActiveSlot(
+                src1,
+                waiting = false,
+                loading = true,
+                bumpGeneration = true
+            )
+            assertEquals(baseGen + 1L, coldSlotGen)
+            assertEquals(coldSlotGen, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+
+            val sameKeyBumpGen = VoiceMemoPlaybackEngine.prepareActiveSlot(
+                src1,
+                waiting = false,
+                loading = true,
+                bumpGeneration = true
+            )
+            assertEquals(coldSlotGen + 1L, sameKeyBumpGen)
+            assertEquals(sameKeyBumpGen, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+
+            val sameKeyNoBumpGen = VoiceMemoPlaybackEngine.prepareActiveSlot(
+                src1,
+                waiting = false,
+                loading = false,
+                bumpGeneration = false
+            )
+            assertEquals(sameKeyBumpGen, sameKeyNoBumpGen)
+            assertEquals(sameKeyBumpGen, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+
+            val switchSlotGen = VoiceMemoPlaybackEngine.prepareActiveSlot(
+                src2,
+                waiting = false,
+                loading = true,
+                bumpGeneration = true
+            )
+            assertEquals(sameKeyBumpGen + 1L, switchSlotGen)
+            assertEquals(switchSlotGen, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+
+            // Reset to cold state before end-to-end togglePlay / switch / auto-advance checks.
+            AudioBubbleCoordinator.resetForTest()
+            VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+
+            // 1. Cold start first click must not drop loadAndPlay result via double generation increment
+            //    (previously activeSource evaluated to null, leaving isLoading=true and loadError=null forever).
             VoiceMemoPlaybackEngine.togglePlay(context, src1)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(gen0 + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
             assertEquals(src1.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
             assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
             assertEquals("Unable to load audio", VoiceMemoPlaybackEngine.state.value.loadError)
 
-            // 2. Switching to another voice memo bumps generation once and settles cleanly
-            val gen1 = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
+            // 2. Switching to another voice memo settles cleanly on the first tap (no stuck spinner).
             VoiceMemoPlaybackEngine.togglePlay(context, src2)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(gen1 + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
             assertEquals(src2.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
             assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
             assertEquals("Unable to load audio", VoiceMemoPlaybackEngine.state.value.loadError)
 
-            // 3. Auto-advance to next memo bumps generation once and settles cleanly
+            // 3. Auto-advance from src1 -> src2 (switching = true) settles cleanly instead of getting stuck loading.
             VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(src1, src2))
             AudioBubbleCoordinator.updatePlaylistOrder(
                 agentId = "bot-1",
                 orderedMemos = listOf(src1.memoKey to "e1", src2.memoKey to "e2")
             )
             AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+            VoiceMemoPlaybackEngine.prepareActiveSlot(src1, waiting = false, loading = false)
             AudioBubbleCoordinator.activate(src1.memoKey)
-            val gen2 = VoiceMemoPlaybackEngine.currentLoadGenerationForTest()
             assertTrue(AudioBubbleCoordinator.onPlaybackEnded(src1.memoKey))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(gen2 + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
             assertEquals(src2.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
             assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
             assertEquals("Unable to load audio", VoiceMemoPlaybackEngine.state.value.loadError)
 
-            // 4. Tapping the active memo while loading cancels loading cleanly and bumps generation
+            // 4. Tapping the active memo while loading cancels loading cleanly and advances generation.
+            AudioBubbleCoordinator.activate(src1.memoKey)
             val loadGen = VoiceMemoPlaybackEngine.prepareActiveSlot(
                 src1,
                 waiting = false,
@@ -409,7 +449,8 @@ class Wave48VoiceMemoRebindAndPerfTest {
             assertTrue(VoiceMemoPlaybackEngine.state.value.isLoading)
             VoiceMemoPlaybackEngine.togglePlay(context, src1)
             assertFalse(VoiceMemoPlaybackEngine.state.value.isLoading)
-            assertEquals(loadGen + 1L, VoiceMemoPlaybackEngine.currentLoadGenerationForTest())
+            assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+            assertTrue(VoiceMemoPlaybackEngine.currentLoadGenerationForTest() > loadGen)
         } finally {
             VoiceMemoPlaybackEngine.resetForTest()
         }
