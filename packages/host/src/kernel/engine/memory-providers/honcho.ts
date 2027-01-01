@@ -9,6 +9,7 @@ import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.j
 export class HonchoAdapter implements ExternalMemoryProviderAdapter {
   readonly kind: ExternalMemoryProviderKind = 'honcho';
   readonly label = 'Honcho';
+  readonly splitScopeQueries = true;
   private readonly baseUrl: string;
 
   constructor(
@@ -91,10 +92,12 @@ export class HonchoAdapter implements ExternalMemoryProviderAdapter {
         return extractHitsFromArray(arr, this.kind, params.limit, { scope: peerScope });
       };
       if (effScope === 'all') {
-        const [uHits, aHits] = await Promise.all([
+        const [uRes, aRes] = await Promise.allSettled([
           runRecall('user', params.userId),
           runRecall('agent', params.agentId),
         ]);
+        const uHits = uRes.status === 'fulfilled' ? uRes.value : [];
+        const aHits = aRes.status === 'fulfilled' ? aRes.value : [];
         return mergeScopedHits(aHits, uHits, params.limit);
       }
       return await runRecall(effScope, effScope === 'agent' ? params.agentId : params.userId);

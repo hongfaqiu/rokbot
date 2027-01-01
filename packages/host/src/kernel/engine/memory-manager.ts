@@ -13,6 +13,7 @@ import {
   type ExternalMemoryProviderAdapter,
   type ExternalMemoryRetainItem,
 } from './memory-providers.js';
+import { effectiveScopeForQuery, mergeScopedHits } from './memory-providers/recall.js';
 
 export type ExternalMemoryOp = 'recall' | 'prefetch' | 'retain' | 'forget' | 'syncTurn';
 
@@ -376,8 +377,12 @@ export class MemoryRuntimeManager {
     const resolved = this.resolveAdapter({ agentId: params.agentId, caller: params.caller, overrideConfig: cfg });
     if (!resolved || this.isBreakerOpen(cfg, 'prefetch')) return null;
 
-    const effectiveScope: 'agent' | 'user' | 'all' =
+    const requestedScope: 'agent' | 'user' | 'all' =
       policy.sharedMemoryAccess === 'disabled' ? 'agent' : 'all';
+    const effectiveScope = effectiveScopeForQuery(requestedScope, cfg.scopePolicy);
+    if (!effectiveScope) return null;
+    const limit = 6;
+    const truncatedQuery = truncateUtf16Safe(query, 400);
     const timeoutMs = Math.max(200, Math.min(5000, cfg.prefetchTimeoutMs || 1200));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<'__timeout__'>((resolve) => {
@@ -387,45 +392,118 @@ export class MemoryRuntimeManager {
     const fn = resolved.adapter.prefetch
       ? resolved.adapter.prefetch.bind(resolved.adapter)
       : resolved.adapter.recall.bind(resolved.adapter);
-    const work = fn({
-      userId: params.userId,
-      agentId: params.agentId,
-      scope: effectiveScope,
-      query: truncateUtf16Safe(query, 400),
-      limit: 6,
-    });
     try {
-      const raceResult = await Promise.race([
-        work.then(
-          (hits) => ({ kind: 'ok' as const, hits }),
-          (err) => ({ kind: 'err' as const, err }),
-        ),
-        timeoutPromise.then(() => ({ kind: 'timeout' as const })),
-      ]);
-      if (raceResult.kind === 'timeout') {
-        this.recordOutcome(cfg, 'prefetch', false, {
-          threshold: PREFETCH_TIMEOUT_THRESHOLD,
-          reason: `timeout_${timeoutMs}ms`,
+      let rawHits: ExternalMemoryHit[];
+      if (effectiveScope === 'all' && resolved.adapter.splitScopeQueries) {
+        const scopes: Array<'agent' | 'user'> = ['agent', 'user'];
+        const states = scopes.map((scope) => ({
+          scope,
+          status: 'pending' as 'pending' | 'ok' | 'err',
+          hits: [] as ExternalMemoryHit[],
+          err: undefined as unknown,
+        }));
+        const workPromises = states.map((st) =>
+          fn({
+            userId: params.userId,
+            agentId: params.agentId,
+            scope: st.scope,
+            query: truncatedQuery,
+            limit,
+          }).then(
+            (hits) => {
+              st.status = 'ok';
+              st.hits = hits;
+            },
+            (err) => {
+              st.status = 'err';
+              st.err = err;
+            },
+          ),
+        );
+        await Promise.race([Promise.all(workPromises), timeoutPromise]);
+        const completed = states.filter((st) => st.status === 'ok');
+        const pending = states.filter((st) => st.status === 'pending');
+        const errored = states.filter((st) => st.status === 'err');
+        if (completed.length > 0) {
+          if (pending.length > 0) {
+            console.warn(
+              `[rokbot-memory] prefetch partial timeout after ${timeoutMs}ms (provider=${cfg.provider}, agentId=${params.agentId}, completed=${completed.map((s) => s.scope).join(',')}, timedOut=${pending.map((s) => s.scope).join(',')})`,
+            );
+          }
+          if (errored.length > 0) {
+            const errTag = errored
+              .map(
+                (s) =>
+                  `${s.scope}:${(s.err as { code?: string; name?: string })?.code ?? (s.err instanceof Error ? s.err.name : 'unknown_error')}`,
+              )
+              .join(',');
+            console.warn(
+              `[rokbot-memory] prefetch partial error (provider=${cfg.provider}, agentId=${params.agentId}, error=${errTag})`,
+            );
+          }
+          this.recordOutcome(cfg, 'prefetch', true);
+          rawHits = mergeScopedHits(states[0]!.hits, states[1]!.hits, limit);
+        } else if (pending.length > 0) {
+          this.recordOutcome(cfg, 'prefetch', false, {
+            threshold: PREFETCH_TIMEOUT_THRESHOLD,
+            reason: `timeout_${timeoutMs}ms`,
+          });
+          console.warn(
+            `[rokbot-memory] prefetch timed out after ${timeoutMs}ms (provider=${cfg.provider}, agentId=${params.agentId})`,
+          );
+          return null;
+        } else {
+          this.recordOutcome(cfg, 'prefetch', false, { reason: 'error' });
+          const firstErr = errored[0]?.err;
+          const errTag =
+            (firstErr as { code?: string; name?: string })?.code ??
+            (firstErr instanceof Error ? firstErr.name : 'unknown_error');
+          console.warn(
+            `[rokbot-memory] prefetch error (provider=${cfg.provider}, agentId=${params.agentId}, error=${errTag})`,
+          );
+          return null;
+        }
+      } else {
+        const work = fn({
+          userId: params.userId,
+          agentId: params.agentId,
+          scope: effectiveScope,
+          query: truncatedQuery,
+          limit,
         });
-        console.warn(
-          `[rokbot-memory] prefetch timed out after ${timeoutMs}ms (provider=${cfg.provider}, agentId=${params.agentId})`,
-        );
-        void work.catch(() => {});
-        return null;
+        const raceResult = await Promise.race([
+          work.then(
+            (hits) => ({ kind: 'ok' as const, hits }),
+            (err) => ({ kind: 'err' as const, err }),
+          ),
+          timeoutPromise.then(() => ({ kind: 'timeout' as const })),
+        ]);
+        if (raceResult.kind === 'timeout') {
+          this.recordOutcome(cfg, 'prefetch', false, {
+            threshold: PREFETCH_TIMEOUT_THRESHOLD,
+            reason: `timeout_${timeoutMs}ms`,
+          });
+          console.warn(
+            `[rokbot-memory] prefetch timed out after ${timeoutMs}ms (provider=${cfg.provider}, agentId=${params.agentId})`,
+          );
+          void work.catch(() => {});
+          return null;
+        }
+        if (raceResult.kind === 'err') {
+          this.recordOutcome(cfg, 'prefetch', false, { reason: 'error' });
+          const errTag =
+            (raceResult.err as { code?: string; name?: string })?.code ??
+            (raceResult.err instanceof Error ? raceResult.err.name : 'unknown_error');
+          console.warn(
+            `[rokbot-memory] prefetch error (provider=${cfg.provider}, agentId=${params.agentId}, error=${errTag})`,
+          );
+          return null;
+        }
+        this.recordOutcome(cfg, 'prefetch', true);
+        rawHits = raceResult.hits;
       }
-      if (raceResult.kind === 'err') {
-        this.recordOutcome(cfg, 'prefetch', false, { reason: 'error' });
-        const errTag =
-          (raceResult.err as { code?: string; name?: string })?.code ??
-          (raceResult.err instanceof Error ? raceResult.err.name : 'unknown_error');
-        console.warn(
-          `[rokbot-memory] prefetch error (provider=${cfg.provider}, agentId=${params.agentId}, error=${errTag})`,
-        );
-        return null;
-      }
-      this.recordOutcome(cfg, 'prefetch', true);
       const writeGuard = this.deps.db.getMemoryConfigRaw().writeGuardEnabled;
-      const clean = sanitizeExternalMemoryHits(raceResult.hits, { enforceAntiPoisoning: writeGuard });
+      const clean = sanitizeExternalMemoryHits(rawHits, { enforceAntiPoisoning: writeGuard });
       if (clean.length === 0) return null;
       const lines: string[] = [];
       let used = 0;

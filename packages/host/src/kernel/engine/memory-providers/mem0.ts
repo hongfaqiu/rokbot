@@ -9,6 +9,7 @@ import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.j
 export class Mem0Adapter implements ExternalMemoryProviderAdapter {
   readonly kind: ExternalMemoryProviderKind = 'mem0';
   readonly label = 'Mem0';
+  readonly splitScopeQueries = true;
   private readonly baseUrl: string;
 
   constructor(
@@ -95,7 +96,9 @@ export class Mem0Adapter implements ExternalMemoryProviderAdapter {
         });
       };
       if (effScope === 'all') {
-        const [uHits, aHits] = await Promise.all([runSearch(false), runSearch(true)]);
+        const [uRes, aRes] = await Promise.allSettled([runSearch(false), runSearch(true)]);
+        const uHits = uRes.status === 'fulfilled' ? uRes.value : [];
+        const aHits = aRes.status === 'fulfilled' ? aRes.value : [];
         return mergeScopedHits(aHits, uHits, params.limit);
       }
       return await runSearch(effScope === 'agent');

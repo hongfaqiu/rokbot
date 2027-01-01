@@ -9,6 +9,7 @@ import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.j
 export class HindsightAdapter implements ExternalMemoryProviderAdapter {
   readonly kind: ExternalMemoryProviderKind = 'hindsight';
   readonly label = 'Hindsight';
+  readonly splitScopeQueries = true;
   private readonly baseUrl: string;
 
   constructor(
@@ -99,10 +100,12 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         return extractHitsFromArray(arr, this.kind, limit, { scope: peerScope }).slice(0, limit);
       };
       if (effScope === 'all') {
-        const [uHits, aHits] = await Promise.all([
+        const [uRes, aRes] = await Promise.allSettled([
           runRecall('user', params.userId),
           runRecall('agent', params.agentId),
         ]);
+        const uHits = uRes.status === 'fulfilled' ? uRes.value : [];
+        const aHits = aRes.status === 'fulfilled' ? aRes.value : [];
         return mergeScopedHits(aHits, uHits, limit).slice(0, limit);
       }
       return await runRecall(effScope, effScope === 'agent' ? params.agentId : params.userId);

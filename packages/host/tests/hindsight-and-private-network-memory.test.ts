@@ -883,4 +883,161 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
       expect(String(c[0])).not.toContain('Recovered retain item');
     }
   });
+
+  it('#764: prefetchForTurn preserves completed scope hits when one bank is slow without aborting or failing the breaker', async () => {
+    const { db, admin, agent } = createTempDb();
+    let userDelayMs = 300;
+    let agentDelayMs = 0;
+    let aborted = false;
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+      });
+      if (url.includes('user%3A')) {
+        if (userDelayMs > 0) await new Promise((r) => setTimeout(r, userDelayMs));
+        return Response.json({ results: [{ id: 'hs-u1', text: 'User secret preference note' }] });
+      }
+      if (agentDelayMs > 0) await new Promise((r) => setTimeout(r, agentDelayMs));
+      return Response.json({ results: [{ id: 'hs-a1', text: 'Agent secret fact note' }] });
+    }) as unknown as typeof fetch;
+
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_only',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        prefetchEnabled: true,
+        prefetchTimeoutMs: 200,
+      },
+    });
+
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // 1. Slow user bank + fast agent bank -> returns agent hits, 0 breaker failures, no abort
+    const agentOnlyRes = await mgr.prefetchForTurn({
+      agentId: agent.id,
+      userId: admin.id,
+      query: 'check slow user bank',
+    });
+    expect(agentOnlyRes).not.toBeNull();
+    expect(agentOnlyRes!).toContain('<external-memory-data provider="Hindsight">');
+    expect(agentOnlyRes!).toContain('[agent] Agent secret fact note');
+    expect(agentOnlyRes!).not.toContain('User secret preference note');
+    expect(aborted).toBe(false);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')).toBeUndefined();
+    const partialUserWarn = warnSpy.mock.calls.find((c) => String(c[0]).includes('prefetch partial timeout'));
+    expect(partialUserWarn).toBeDefined();
+    expect(String(partialUserWarn![0])).toContain('completed=agent');
+    expect(String(partialUserWarn![0])).toContain('timedOut=user');
+    expect(String(partialUserWarn![0])).not.toContain('secret');
+
+    // Wait for late user promise to settle cleanly before next phase
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 2. Slow agent bank + fast user bank -> returns user hits, breaker stays healthy
+    warnSpy.mockClear();
+    userDelayMs = 0;
+    agentDelayMs = 300;
+    const userOnlyRes = await mgr.prefetchForTurn({
+      agentId: agent.id,
+      userId: admin.id,
+      query: 'check slow agent bank',
+    });
+    expect(userOnlyRes).not.toBeNull();
+    expect(userOnlyRes!).toContain('[user] User secret preference note');
+    expect(userOnlyRes!).not.toContain('Agent secret fact note');
+    expect(aborted).toBe(false);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')).toBeUndefined();
+    const partialAgentWarn = warnSpy.mock.calls.find((c) => String(c[0]).includes('prefetch partial timeout'));
+    expect(partialAgentWarn).toBeDefined();
+    expect(String(partialAgentWarn![0])).toContain('completed=user');
+    expect(String(partialAgentWarn![0])).toContain('timedOut=agent');
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 3. Both banks slow -> returns null, logs timeout, records failure toward PREFETCH_TIMEOUT_THRESHOLD, no abort
+    warnSpy.mockClear();
+    userDelayMs = 300;
+    agentDelayMs = 300;
+    const bothSlowRes = await mgr.prefetchForTurn({
+      agentId: agent.id,
+      userId: admin.id,
+      query: 'check both slow banks',
+    });
+    expect(bothSlowRes).toBeNull();
+    expect(aborted).toBe(false);
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('prefetch timed out'))).toBe(true);
+    const prefetchStatus = mgr.getBreakerStatus().find((s) => s.op === 'prefetch');
+    expect(prefetchStatus?.failures).toBe(1);
+    expect(prefetchStatus?.isOpen).toBe(false);
+
+    await new Promise((r) => setTimeout(r, 150));
+  });
+
+  it('#764: Hindsight and Mem0 dual-scope recall preserve partial hits via Promise.allSettled when one scope rejects', async () => {
+    const lookupFn = async () => [{ address: '93.184.216.34', family: 4 }];
+
+    const hindsight = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'hindsight',
+        mode: 'recall_only',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+      }),
+      null,
+      {
+        lookupFn,
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.includes('user%3A')) throw new Error('user bank network error');
+          return Response.json({ results: [{ id: 'hs-a1', text: 'Surviving hindsight agent hit' }] });
+        },
+      },
+    )!;
+    const hsHits = await hindsight.recall({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'all',
+      query: 'test',
+      limit: 5,
+    });
+    expect(hsHits).toHaveLength(1);
+    expect(hsHits[0]).toMatchObject({ id: 'hs-a1', content: 'Surviving hindsight agent hit', scope: 'agent' });
+
+    const mem0 = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'mem0',
+        mode: 'recall_only',
+        baseUrl: 'https://mem0.example.com',
+        allowLocalhost: false,
+      }),
+      null,
+      {
+        lookupFn,
+        fetchImpl: async (_input, init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { agent_id?: string };
+          if (body.agent_id) throw new Error('agent search network error');
+          return Response.json({ results: [{ id: 'm0-u1', memory: 'Surviving mem0 user hit' }] });
+        },
+      },
+    )!;
+    const mem0Hits = await mem0.recall({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'all',
+      query: 'test',
+      limit: 5,
+    });
+    expect(mem0Hits).toHaveLength(1);
+    expect(mem0Hits[0]).toMatchObject({ id: 'm0-u1', content: 'Surviving mem0 user hit', scope: 'user' });
+  });
 });

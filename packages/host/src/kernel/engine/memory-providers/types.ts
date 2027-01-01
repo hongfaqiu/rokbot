@@ -21,6 +21,13 @@ export interface ExternalMemoryRetainItem {
 export interface ExternalMemoryProviderAdapter {
   kind: ExternalMemoryProviderKind;
   label?: string;
+  /**
+   * Set to `true` by adapters that issue separate per-scope (`agent` + `user`)
+   * requests when queried with `scope: 'all'`, allowing `prefetchForTurn` to
+   * race each scope independently and preserve partial results when one scope
+   * is slow.
+   */
+  readonly splitScopeQueries?: boolean;
   testConnection(signal?: AbortSignal): Promise<{
     ok: boolean;
     latencyMs: number;
