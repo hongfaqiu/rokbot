@@ -262,7 +262,7 @@ export class AgentKernel {
       streamMemoryLlmFn: (p) => this.summaries.streamMemoryText(p),
       isDemoLlmMode: () => this.isDemoLlmMode(),
     });
-    this.memoryScheduler = new MemoryLifecycleScheduler(this.memoryExtractor);
+    this.memoryScheduler = new MemoryLifecycleScheduler(this.memoryExtractor, this.memoryManager);
     this.fsGuard = new FileObservationGuard();
     this.modelObserver = new ModelObservationRecorder(db.dataDir);
     this.tracer = new SpanCollector();

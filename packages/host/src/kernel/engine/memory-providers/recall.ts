@@ -145,8 +145,14 @@ export function dedupeHindsightHits(
     const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     const factTypeRaw = obj.fact_type ?? obj.type ?? (hit.metadata?.fact_type as unknown) ?? '';
     const factType = typeof factTypeRaw === 'string' ? factTypeRaw.trim().toLowerCase() : '';
-    const hasDocId = typeof obj.document_id === 'string' && obj.document_id.trim().length > 0;
-    if (hasDocId) anyHasDocId = true;
+    const docId = typeof obj.document_id === 'string' && obj.document_id.trim().length > 0 ? obj.document_id.trim() : '';
+    const hasDocId = docId.length > 0;
+    if (hasDocId) {
+      anyHasDocId = true;
+      if (!hit.metadata || typeof hit.metadata.document_id !== 'string') {
+        hit.metadata = { ...(hit.metadata ?? {}), document_id: docId };
+      }
+    }
     candidates.push({
       hit,
       factType,

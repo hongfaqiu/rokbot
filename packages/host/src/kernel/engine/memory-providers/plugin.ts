@@ -302,9 +302,13 @@ export class ManifestPluginMemoryAdapter implements ExternalMemoryProviderAdapte
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
       });
-      return { ok: res.ok, deleted: res.ok ? 1 : 0 };
-    } catch {
-      return { ok: false, deleted: 0 };
+      return {
+        ok: res.ok,
+        deleted: res.ok ? 1 : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return { ok: false, deleted: 0, error: errorTagFromException(err) };
     }
   }
 

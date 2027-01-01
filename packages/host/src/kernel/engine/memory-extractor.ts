@@ -1291,13 +1291,18 @@ export class MemoryExtractionController {
 export class MemoryLifecycleScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly controller: MemoryExtractionController) {}
+  constructor(
+    private readonly controller: MemoryExtractionController,
+    private readonly memoryManager?: MemoryRuntimeManager,
+  ) {}
 
   start(intervalMs = 5 * 60_000): void {
     if (this.timer) return;
     if (process.env.ROKBOT_MEMORY_SCHEDULER === '0') return;
+    void this.memoryManager?.flushPendingForgets({ ignoreBackoff: true }).catch(() => {});
     this.timer = setInterval(() => {
       void this.controller.runDreamConsolidation().catch(() => {});
+      void this.memoryManager?.flushPendingForgets().catch(() => {});
     }, intervalMs);
     this.timer.unref?.();
   }

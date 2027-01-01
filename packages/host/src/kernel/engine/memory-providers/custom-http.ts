@@ -176,9 +176,13 @@ export class CustomHttpMemoryAdapter implements ExternalMemoryProviderAdapter {
         lookupFn: this.lookupFn,
       });
       const deleted = Number((res.data as { deleted?: number } | null)?.deleted ?? (res.ok ? 1 : 0));
-      return { ok: res.ok, deleted: Number.isFinite(deleted) ? deleted : 0 };
-    } catch {
-      return { ok: false, deleted: 0 };
+      return {
+        ok: res.ok,
+        deleted: Number.isFinite(deleted) ? deleted : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return { ok: false, deleted: 0, error: errorTagFromException(err) };
     }
   }
 

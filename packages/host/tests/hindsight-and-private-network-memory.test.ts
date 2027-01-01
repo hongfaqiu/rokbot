@@ -5,6 +5,7 @@ import { ExternalMemoryProviderConfigSchema } from '@rokbot/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
 import { HybridMemoryEngine, MemoryExtractionController } from '../src/kernel/engine/index.js';
+import { MemoryLifecycleScheduler } from '../src/kernel/engine/memory-extractor.js';
 import { MemoryRuntimeManager } from '../src/kernel/engine/memory-manager.js';
 import { createExternalMemoryProvider } from '../src/kernel/engine/memory-providers.js';
 import { safeJsonRequest, combinedSignal } from '../src/kernel/engine/memory-providers/transport.js';
@@ -1589,5 +1590,376 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
     expect(saved.config.externalProvider.timeoutMs).toBe(15000);
     expect(ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS).toContain('memExtRetainTimeout');
     expect(ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS).toContain('retainTimeoutMs');
+  });
+
+  it('#783: propagateForget retries transient 503 and ECONNRESET with backoff and keeps breaker closed on recovery', async () => {
+    const { db, admin, agent } = createTempDb();
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        forgetEnabled: true,
+      },
+    });
+
+    let deleteCalls = 0;
+    const mockFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'DELETE') {
+        deleteCalls += 1;
+        if (deleteCalls === 1) {
+          return new Response(JSON.stringify({ detail: 'temporarily unavailable' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (deleteCalls === 2) {
+          throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        }
+        return Response.json({ document_id: 'mem-transient', memory_units_deleted: 1 });
+      }
+      return Response.json({ results: [] });
+    }) as unknown as typeof fetch;
+
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      forgetRetryDelaysMs: [1, 2],
+    });
+
+    await mgr.propagateForget({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      itemId: 'mem-transient',
+      content: 'transient secret zombie text',
+    });
+
+    expect(deleteCalls).toBe(3);
+    expect(mgr.getPendingForgetCount()).toBe(0);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'forget')).toBeUndefined();
+  });
+
+  it('#783: persistent 503 records one breaker strike, queues durably, suppresses zombie recall/prefetch, and replays on next forget success', async () => {
+    const { db, admin, agent } = createTempDb();
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        forgetEnabled: true,
+        prefetchEnabled: true,
+      },
+    });
+
+    let deleteStatus = 503;
+    const deletedUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'DELETE') {
+        deletedUrls.push(url);
+        if (deleteStatus >= 400) {
+          return new Response(JSON.stringify({ detail: 'upstream down' }), {
+            status: deleteStatus,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return Response.json({ document_id: 'ok', memory_units_deleted: 1 });
+      }
+      if (url.endsWith('/memories/recall')) {
+        return Response.json({
+          results: [
+            { id: 'unit-1', document_id: 'mem-zp-1', text: 'Paraphrased zombie probe entry', fact_type: 'world' },
+            { id: 'unit-2', text: 'Zombie probe exact content', fact_type: 'world' },
+            { id: 'unit-3', text: 'Healthy item', fact_type: 'world' },
+          ],
+        });
+      }
+      return Response.json({});
+    }) as unknown as typeof fetch;
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      forgetRetryDelaysMs: [1, 2],
+      pendingForgetReplayBaseDelayMs: 60_000,
+    });
+
+    await mgr.propagateForget({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      itemId: 'mem-zp-1',
+      content: 'Zombie probe exact content',
+    });
+
+    expect(deletedUrls).toHaveLength(3);
+    expect(mgr.getPendingForgetCount()).toBe(1);
+    const forgetBreaker = mgr.getBreakerStatus().find((s) => s.op === 'forget');
+    expect(forgetBreaker?.failures).toBe(1);
+    expect(forgetBreaker?.isOpen).toBe(false);
+    for (const call of warnSpy.mock.calls) {
+      expect(String(call[0])).not.toContain('Zombie probe exact content');
+    }
+
+    // Both recall and prefetch suppress paraphrased document_id and exact content zombie hits
+    const hits = await mgr.recall({
+      scope: 'agent',
+      agentId: agent.id,
+      userId: admin.id,
+      query: 'zombie',
+    });
+    expect(hits.map((h) => h.content)).toEqual(['Healthy item']);
+
+    const pref = await mgr.prefetchForTurn({
+      agentId: agent.id,
+      userId: admin.id,
+      query: 'zombie query',
+    });
+    expect(pref).toContain('Healthy item');
+    expect(pref).not.toContain('Paraphrased zombie probe entry');
+    expect(pref).not.toContain('Zombie probe exact content');
+
+    // Once DELETE recovers, next successful propagateForget immediately replays queued mem-zp-1
+    deletedUrls.length = 0;
+    deleteStatus = 200;
+    await mgr.propagateForget({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      itemId: 'mem-other',
+      content: 'Other item',
+    });
+
+    expect(deletedUrls.some((u) => u.endsWith('/documents/mem-other'))).toBe(true);
+    expect(deletedUrls.some((u) => u.endsWith('/documents/mem-zp-1'))).toBe(true);
+    expect(mgr.getPendingForgetCount()).toBe(0);
+  });
+
+  it('#783: open #forget breaker warns and persists pending forget across baseUrl change and host restart', async () => {
+    const { db, admin, agent } = createTempDb();
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://proxy.example.com',
+        allowLocalhost: false,
+        forgetEnabled: true,
+      },
+    });
+
+    const calls: Array<{ url: string; method: string }> = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method });
+      if (url.startsWith('https://proxy.example.com')) {
+        return new Response(JSON.stringify({ detail: 'proxy 503' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json({ document_id: 'mem-after-restart', memory_units_deleted: 1 });
+    }) as unknown as typeof fetch;
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mgr1 = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      forgetRetryDelaysMs: [],
+      pendingForgetReplayBaseDelayMs: 60_000,
+    });
+
+    // Trip #forget breaker (threshold = 3)
+    for (let i = 0; i < 3; i++) {
+      await mgr1.propagateForget({
+        agentId: agent.id,
+        userId: admin.id,
+        scope: 'agent',
+        itemId: `mem-trip-${i}`,
+        content: `trip-secret-${i}`,
+      });
+    }
+    expect(mgr1.getBreakerStatus().find((s) => s.op === 'forget')?.isOpen).toBe(true);
+
+    // Next forget while breaker is open must NOT call fetch, must warn without content, and must persist
+    calls.length = 0;
+    warnSpy.mockClear();
+    await mgr1.propagateForget({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      itemId: 'mem-after-restart',
+      content: 'do-not-log-breaker-content',
+    });
+    expect(calls).toHaveLength(0);
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('circuit breaker open') && String(c[0]).includes('queued=true'))).toBe(true);
+    for (const c of warnSpy.mock.calls) {
+      expect(String(c[0])).not.toContain('do-not-log-breaker-content');
+    }
+
+    // Switching baseUrl resets breaker and backoff, and a brand-new manager drains via MemoryLifecycleScheduler
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://real-hindsight.example.com',
+        allowLocalhost: false,
+        forgetEnabled: true,
+      },
+    });
+
+    const mgr2 = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      forgetRetryDelaysMs: [],
+    });
+    expect(mgr2.getPendingForgetCount()).toBe(4);
+
+    const prevEnv = process.env.ROKBOT_MEMORY_SCHEDULER;
+    delete process.env.ROKBOT_MEMORY_SCHEDULER;
+    const bus = new EventBus(db);
+    const ctrl = new MemoryExtractionController({
+      db,
+      bus,
+      memoryEngine: new HybridMemoryEngine(db),
+      memoryManager: mgr2,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      streamMemoryLlmFn: async () => '{}',
+      isDemoLlmMode: () => false,
+    });
+    const scheduler = new MemoryLifecycleScheduler(ctrl, mgr2);
+    try {
+      scheduler.start(60_000);
+      await vi.waitFor(() => {
+        expect(mgr2.getPendingForgetCount()).toBe(0);
+      });
+    } finally {
+      scheduler.stop();
+      if (prevEnv === undefined) delete process.env.ROKBOT_MEMORY_SCHEDULER;
+      else process.env.ROKBOT_MEMORY_SCHEDULER = prevEnv;
+    }
+    expect(calls.some((c) => c.method === 'DELETE' && c.url.startsWith('https://real-hindsight.example.com') && c.url.endsWith('/documents/mem-after-restart'))).toBe(true);
+  });
+
+  it('#783: enforces dead-letter max attempts, skips retry/queue on 405, and propagates Mem0 DELETE 503', async () => {
+    const { db, admin, agent } = createTempDb();
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        forgetEnabled: true,
+      },
+    });
+
+    let deleteStatus = 405;
+    let deleteCalls = 0;
+    const mockFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'DELETE') {
+        deleteCalls += 1;
+        return new Response(JSON.stringify({ detail: 'error' }), {
+          status: deleteStatus,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json({});
+    }) as unknown as typeof fetch;
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      forgetRetryDelaysMs: [1, 2],
+      pendingForgetMaxAttempts: 2,
+      pendingForgetReplayBaseDelayMs: 0,
+    });
+
+    // 405 permanent client failure: 1 attempt, not queued
+    await mgr.propagateForget({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      itemId: 'mem-405',
+      content: 'perm-secret-content',
+    });
+    expect(deleteCalls).toBe(1);
+    expect(mgr.getPendingForgetCount()).toBe(0);
+
+    // 503 dead-letters after 2 replay attempts with sanitized warning
+    deleteStatus = 503;
+    deleteCalls = 0;
+    warnSpy.mockClear();
+    await mgr.propagateForget({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      itemId: 'mem-dlq',
+      content: 'dlq-secret-content',
+    });
+    expect(mgr.getPendingForgetCount()).toBe(1);
+
+    const drain1 = await mgr.flushPendingForgets({ ignoreBackoff: true });
+    expect(drain1).toMatchObject({ attempted: 1, succeeded: 0, failed: 1, deadLettered: 0 });
+    expect(mgr.getPendingForgetCount()).toBe(1);
+
+    // Reset breaker manually so the second replay runs (3 failures opened it right after drain1)
+    mgr.resetBreakers();
+    const drain2 = await mgr.flushPendingForgets({ ignoreBackoff: true });
+    expect(drain2).toMatchObject({ attempted: 1, succeeded: 0, failed: 0, deadLettered: 1 });
+    expect(mgr.getPendingForgetCount()).toBe(0);
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('dead-lettered after 2 attempts'))).toBe(true);
+    for (const c of warnSpy.mock.calls) {
+      expect(String(c[0])).not.toContain('dlq-secret-content');
+      expect(String(c[0])).not.toContain('perm-secret-content');
+    }
+
+    // Mem0 forget() must surface HTTP 503 on DELETE instead of returning { ok: true }
+    const mem0Fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'DELETE') {
+        return new Response(JSON.stringify({ detail: 'mem0 unavailable' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json([]);
+    }) as unknown as typeof fetch;
+
+    const mem0 = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'mem0',
+        mode: 'recall_and_write',
+        baseUrl: 'https://mem0.example.com',
+        allowLocalhost: false,
+      }),
+      'test-key',
+      {
+        fetchImpl: mem0Fetch,
+        lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      },
+    )!;
+    const mem0Res = await mem0.forget!({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      itemId: 'remote-mem-123',
+    });
+    expect(mem0Res).toMatchObject({ ok: false, deleted: 0, statusCode: 503 });
   });
 });

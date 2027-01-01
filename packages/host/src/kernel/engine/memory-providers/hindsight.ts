@@ -282,7 +282,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
       return {
         ok: false,
         deleted: 0,
-        error: err instanceof Error ? err.name : 'unknown_error',
+        error: errorTagFromException(err),
       };
     }
   }
@@ -317,7 +317,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
       return {
         ok: false,
         deleted: 0,
-        error: err instanceof Error ? err.name : 'unknown_error',
+        error: errorTagFromException(err),
       };
     }
   }
