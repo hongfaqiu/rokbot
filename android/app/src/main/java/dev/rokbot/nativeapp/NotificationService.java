@@ -16,6 +16,7 @@ import androidx.core.app.Person;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.drawable.IconCompat;
 import dev.rokbot.app.R;
+import dev.rokbot.app.util.NotificationMarkdownFormatter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -1021,7 +1022,7 @@ public class NotificationService extends Service {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
             .setSmallIcon(R.drawable.ic_rokbot_status)
             .setContentTitle(agentName)
-            .setContentText(reason)
+            .setContentText(NotificationMarkdownFormatter.formatCollapsed(reason))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -1174,9 +1175,11 @@ public class NotificationService extends Service {
 
         applySmallIcon(context, builder);
         applyBotLargeIcon(context, builder, agentId);
+        CharSequence collapsedBody = NotificationMarkdownFormatter.formatCollapsed(body);
+        CharSequence expandedBody = NotificationMarkdownFormatter.formatExpanded(body);
         builder.setContentTitle(title)
-            .setContentText(body)
-            .setStyle(new Notification.BigTextStyle().bigText(body))
+            .setContentText(collapsedBody)
+            .setStyle(new Notification.BigTextStyle().bigText(expandedBody))
             .setContentIntent(pi)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)

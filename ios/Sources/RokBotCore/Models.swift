@@ -1086,25 +1086,10 @@ private enum PreviewMarkdownRegexCache {
             (#"(?i)<br\s*/?>"#, " "),
             (#"```[^\n]*\n?|```"#, " "),
             (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
+            (#"!\[([^\]]*)\]\([^)\n]*$"#, "$1"),
             (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
             (#"\[([^\]]+)\]\([^)\n]*$"#, "$1"),
             (#"(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, ""),
-            (#"\s+"#, " "),
-        ]
-        return patterns.compactMap { p, t in
-            guard let rx = try? NSRegularExpression(pattern: p) else { return nil }
-            return (rx, t)
-        }
-    }()
-
-    static let strippedSpecs: [(NSRegularExpression, String)] = {
-        let patterns: [(String, String)] = [
-            (#"```[^\n]*\n?|```"#, " "),
-            (#"`([^`]*)`"#, "$1"),
-            (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
-            (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
-            (#"(?:^|\s)[>#*-]+(?=\s)"#, " "),
-            (#"(\*\*|__|\*|~~)"#, ""),
             (#"\s+"#, " "),
         ]
         return patterns.compactMap { p, t in
@@ -1185,16 +1170,41 @@ extension String {
             return input + "__"
         }
 
+        func balanceSingleAsterisk(_ input: String) -> String {
+            let chars = Array(input)
+            var positions: [Int] = []
+            for i in chars.indices where chars[i] == "*" {
+                let prev: Character? = i > 0 ? chars[i - 1] : nil
+                let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+                if prev == "*" || next == "*" { continue }
+                positions.append(i)
+            }
+            guard positions.count % 2 == 1, let lastIdx = positions.last else { return input }
+            let prev: Character? = lastIdx > 0 ? chars[lastIdx - 1] : nil
+            let next: Character? = lastIdx + 1 < chars.count ? chars[lastIdx + 1] : nil
+            let prevWs = prev?.isWhitespace ?? true
+            let nextWs = next?.isWhitespace ?? true
+            if prevWs && nextWs { return input }
+            if lastIdx == chars.count - 1 {
+                return String(chars.dropLast()).trimmingCharacters(in: .whitespaces)
+            }
+            if prevWs && !nextWs {
+                return input + "*"
+            }
+            return input
+        }
+
         text = balance(text, marker: "`")
         text = balance(text, marker: "**")
         text = balanceDoubleUnderscore(text)
         text = balance(text, marker: "~~")
+        text = balanceSingleAsterisk(text)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public var strippedMarkdownPreview: String {
         if isEmpty { return "" }
-        return PreviewMarkdownRegexCache.apply(PreviewMarkdownRegexCache.strippedSpecs, to: self)
+        return TranscriptNormaliser.formatNotificationBody(self)
     }
 }
 
