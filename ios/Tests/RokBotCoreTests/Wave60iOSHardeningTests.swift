@@ -351,72 +351,74 @@ struct Wave60iOSHardeningTests {
     @MainActor
     @Test("P2-1: AudioHelper.startDictationRecording does not synchronously block MainActor while audioSessionQueue is busy")
     func startDictationDoesNotBlockMainActor() async throws {
-        let events = OSAllocatedUnfairLock<[String]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, _ in
-            events.withLock { $0.append(name) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let helper = AudioHelper()
-        let gate = DispatchSemaphore(value: 0)
-        VoiceCallEngine.audioSessionQueue.async {
-            events.withLock { $0.append("queue.blocked") }
-            gate.wait()
-            events.withLock { $0.append("queue.released") }
-        }
-
-        let startTask = Task { @MainActor in
-            do {
-                try await helper.startDictationRecording()
-                _ = helper.stopDictationRecording()
-            } catch {
-                // Headless/simulator AVAudioRecorder unavailability is acceptable; we verify non-blocking scheduling.
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[String]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, _ in
+                events.withLock { $0.append(name) }
             }
-        }
 
-        // Wait until audioSessionQueue is blocked; MainActor must still run freely!
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains("queue.blocked") }) { break }
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
-        events.withLock { $0.append("main.unblocked") }
-        gate.signal()
+            let helper = AudioHelper()
+            let gate = DispatchSemaphore(value: 0)
+            VoiceCallEngine.audioSessionQueue.async {
+                events.withLock { $0.append("queue.blocked") }
+                gate.wait()
+                events.withLock { $0.append("queue.released") }
+            }
 
-        await startTask.value
-        let log = events.withLock { $0 }
-        let blockedIdx = try #require(log.firstIndex(of: "queue.blocked"))
-        let mainIdx = try #require(log.firstIndex(of: "main.unblocked"))
-        let activateIdx = try #require(log.firstIndex(of: "dictation.activate"))
-        #expect(blockedIdx < mainIdx)
-        #expect(mainIdx < activateIdx)
+            let startTask = Task { @MainActor in
+                do {
+                    try await helper.startDictationRecording()
+                    _ = helper.stopDictationRecording()
+                } catch {
+                    // Headless/simulator AVAudioRecorder unavailability is acceptable; we verify non-blocking scheduling.
+                }
+            }
+
+            // Wait until audioSessionQueue is blocked; MainActor must still run freely!
+            for _ in 0..<50 {
+                if events.withLock({ $0.contains("queue.blocked") }) { break }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            events.withLock { $0.append("main.unblocked") }
+            gate.signal()
+
+            await startTask.value
+            let log = events.withLock { $0 }
+            let blockedIdx = try #require(log.firstIndex(of: "queue.blocked"))
+            let mainIdx = try #require(log.firstIndex(of: "main.unblocked"))
+            let activateIdx = try #require(log.firstIndex(of: "dictation.activate"))
+            #expect(blockedIdx < mainIdx)
+            #expect(mainIdx < activateIdx)
+        }
     }
 
     @MainActor
     @Test("P2-1: AudioHelper deinit cleans up active playback and observers without leaking")
     func audioHelperDeinitCleansUp() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        weak var weakHelper: AudioHelper?
-        do {
-            let helper = AudioHelper()
-            weakHelper = helper
-            let wav = VoiceCallToneSynthesizer.synthesizeWAV(kind: .connect)
-            try await helper.playAudioDataAsync(wav, label: "Deinit Test")
-            #expect(helper.isPlayingTTS == true)
-        }
-        #expect(weakHelper == nil)
-
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "audioHelper.deinit.deactivate" }) }) {
-                break
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
             }
-            try await Task.sleep(nanoseconds: 10_000_000)
+
+            weak var weakHelper: AudioHelper?
+            do {
+                let helper = AudioHelper()
+                weakHelper = helper
+                let wav = VoiceCallToneSynthesizer.synthesizeWAV(kind: .connect)
+                try await helper.playAudioDataAsync(wav, label: "Deinit Test")
+                #expect(helper.isPlayingTTS == true)
+            }
+            #expect(weakHelper == nil)
+
+            for _ in 0..<50 {
+                if events.withLock({ $0.contains(where: { $0.0 == "audioHelper.deinit.deactivate" }) }) {
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(events.withLock { $0.contains(where: { $0.0 == "audioHelper.deinit.deactivate" && $0.1 == false }) })
         }
-        #expect(events.withLock { $0.contains(where: { $0.0 == "audioHelper.deinit.deactivate" && $0.1 == false }) })
     }
 
     @MainActor

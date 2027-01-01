@@ -12,50 +12,51 @@ struct Wave64iOSHardeningTests {
     @MainActor
     @Test("P1-2: VoiceCallEngine.isCallActive and isCallActiveOffMain are false on .idle, .ended, and .error and gate fallback TTS")
     func voiceCallActiveFlagsGateFallbackTTSOnErrorAndEnded() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
+            }
+
+            let store = try PersistenceStore(databaseURL: nil)
+            let http = RokBotHTTPClient(baseURL: URL(string: "http://rokbot-unit-test.invalid"), token: "tok-w64")
+            let engine = VoiceCallEngine(http: http, store: store)
+
+            #expect(engine.state == .idle)
+            #expect(engine.isCallActive == false)
+            #expect(engine.isCallActiveOffMain == false)
+
+            for activeState: VoiceCallState in [.connecting, .listening, .userSpeaking, .botSpeaking] {
+                engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: activeState)
+                #expect(engine.isCallActive == true)
+                #expect(engine.isCallActiveOffMain == true)
+            }
+
+            // Simulate fallback TTS while call is active -> permitted.
+            if engine.isCallActive {
+                await engine.prepareAudioSessionForFallbackTTS()
+            }
+            #expect(events.withLock { $0.contains(where: { $0.0.hasPrefix("fallbackTTS:") && !$0.1 }) })
+
+            // Transition to .error -> isCallActive immediately drops to false; fallback TTS must NOT reactivate AVAudioSession.
+            events.withLock { $0.removeAll() }
+            engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .error)
+            #expect(engine.isCallActive == false)
+            #expect(engine.isCallActiveOffMain == false)
+            if engine.isCallActive {
+                await engine.prepareAudioSessionForFallbackTTS()
+            }
+            #expect(events.withLock { $0.isEmpty })
+
+            // Transition to .ended -> isCallActive remains false; fallback TTS must NOT reactivate AVAudioSession.
+            engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .ended)
+            #expect(engine.isCallActive == false)
+            #expect(engine.isCallActiveOffMain == false)
+            if engine.isCallActive {
+                await engine.prepareAudioSessionForFallbackTTS()
+            }
+            #expect(events.withLock { $0.isEmpty })
         }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let store = try PersistenceStore(databaseURL: nil)
-        let http = RokBotHTTPClient(baseURL: URL(string: "http://rokbot-unit-test.invalid"), token: "tok-w64")
-        let engine = VoiceCallEngine(http: http, store: store)
-
-        #expect(engine.state == .idle)
-        #expect(engine.isCallActive == false)
-        #expect(engine.isCallActiveOffMain == false)
-
-        for activeState: VoiceCallState in [.connecting, .listening, .userSpeaking, .botSpeaking] {
-            engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: activeState)
-            #expect(engine.isCallActive == true)
-            #expect(engine.isCallActiveOffMain == true)
-        }
-
-        // Simulate fallback TTS while call is active -> permitted.
-        if engine.isCallActive {
-            await engine.prepareAudioSessionForFallbackTTS()
-        }
-        #expect(events.withLock { $0.contains(where: { $0.0.hasPrefix("fallbackTTS:") && !$0.1 }) })
-
-        // Transition to .error -> isCallActive immediately drops to false; fallback TTS must NOT reactivate AVAudioSession.
-        events.withLock { $0.removeAll() }
-        engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .error)
-        #expect(engine.isCallActive == false)
-        #expect(engine.isCallActiveOffMain == false)
-        if engine.isCallActive {
-            await engine.prepareAudioSessionForFallbackTTS()
-        }
-        #expect(events.withLock { $0.isEmpty })
-
-        // Transition to .ended -> isCallActive remains false; fallback TTS must NOT reactivate AVAudioSession.
-        engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .ended)
-        #expect(engine.isCallActive == false)
-        #expect(engine.isCallActiveOffMain == false)
-        if engine.isCallActive {
-            await engine.prepareAudioSessionForFallbackTTS()
-        }
-        #expect(events.withLock { $0.isEmpty })
     }
 
     // MARK: - P1 #3: Off-Main PDFDocument(url:) parsing & cancellation
@@ -110,107 +111,108 @@ struct Wave64iOSHardeningTests {
     @MainActor
     @Test("P2-1: enqueueAudioSessionPreviewIfCallInactive skips audio session work when call is active and runs off-main when inactive")
     func notificationPreviewAudioSessionRespectsActiveVoiceCall() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let store = try PersistenceStore(databaseURL: nil)
-        let http = RokBotHTTPClient(baseURL: URL(string: "http://rokbot-unit-test.invalid"), token: "tok-w64")
-        let engine = VoiceCallEngine(http: http, store: store)
-
-        // 1. Inactive call (.idle): configure & deactivate both enqueue onto audioSessionQueue off MainActor.
-        var completionRan = false
-        let workRan = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let enqueuedIdle = engine.enqueueAudioSessionPreviewIfCallInactive(
-            eventName: "notifPreview.activate",
-            work: {
-                workRan.withLock { $0 = true }
-            },
-            onComplete: {
-                completionRan = true
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
             }
-        )
-        #expect(enqueuedIdle == true)
 
-        for _ in 0..<50 {
-            if completionRan && workRan.withLock({ $0 }) { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        #expect(workRan.withLock { $0 } == true)
-        #expect(completionRan == true)
+            let store = try PersistenceStore(databaseURL: nil)
+            let http = RokBotHTTPClient(baseURL: URL(string: "http://rokbot-unit-test.invalid"), token: "tok-w64")
+            let engine = VoiceCallEngine(http: http, store: store)
 
-        let deactivatedIdle = engine.enqueueAudioSessionPreviewIfCallInactive(
-            eventName: "notifPreview.deactivate",
-            work: {}
-        )
-        #expect(deactivatedIdle == true)
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "notifPreview.deactivate" }) }) { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        let idleEvents = events.withLock { $0 }
-        #expect(idleEvents.map(\.0) == ["notifPreview.activate", "notifPreview.deactivate"])
-        #expect(idleEvents.allSatisfy { !$0.1 })
+            // 1. Inactive call (.idle): configure & deactivate both enqueue onto audioSessionQueue off MainActor.
+            var completionRan = false
+            let workRan = OSAllocatedUnfairLock<Bool>(initialState: false)
+            let enqueuedIdle = engine.enqueueAudioSessionPreviewIfCallInactive(
+                eventName: "notifPreview.activate",
+                work: {
+                    workRan.withLock { $0 = true }
+                },
+                onComplete: {
+                    completionRan = true
+                }
+            )
+            #expect(enqueuedIdle == true)
 
-        // 2. Active call (.listening): returns false, never mutates AVAudioSession, and still runs onComplete gracefully.
-        events.withLock { $0.removeAll() }
-        engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .listening)
-        var activeCompletionRan = false
-        let activeWorkRan = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let enqueuedWhileActive = engine.enqueueAudioSessionPreviewIfCallInactive(
-            eventName: "notifPreview.activate",
-            work: {
-                activeWorkRan.withLock { $0 = true }
-            },
-            onComplete: {
-                activeCompletionRan = true
+            for _ in 0..<50 {
+                if completionRan && workRan.withLock({ $0 }) { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
             }
-        )
-        #expect(enqueuedWhileActive == false)
-        #expect(activeCompletionRan == true)
-        #expect(activeWorkRan.withLock { $0 } == false)
+            #expect(workRan.withLock { $0 } == true)
+            #expect(completionRan == true)
 
-        let deactivateWhileActive = engine.enqueueAudioSessionPreviewIfCallInactive(
-            eventName: "notifPreview.deactivate",
-            work: {
-                activeWorkRan.withLock { $0 = true }
+            let deactivatedIdle = engine.enqueueAudioSessionPreviewIfCallInactive(
+                eventName: "notifPreview.deactivate",
+                work: {}
+            )
+            #expect(deactivatedIdle == true)
+            for _ in 0..<50 {
+                if events.withLock({ $0.contains(where: { $0.0 == "notifPreview.deactivate" }) }) { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
             }
-        )
-        #expect(deactivateWhileActive == false)
-        try await Task.sleep(nanoseconds: 30_000_000)
-        #expect(activeWorkRan.withLock { $0 } == false)
-        #expect(events.withLock { $0.isEmpty })
+            let idleEvents = events.withLock { $0 }
+            #expect(idleEvents.map(\.0) == ["notifPreview.activate", "notifPreview.deactivate"])
+            #expect(idleEvents.allSatisfy { !$0.1 })
 
-        // 3. TOCTOU race: enqueued while .ended, then call becomes .connecting before audioSessionQueue runs -> skipped off-main!
-        engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .ended)
-        let gate = DispatchSemaphore(value: 0)
-        VoiceCallEngine.audioSessionQueue.async {
-            gate.wait()
-        }
-        var raceCompletionRan = false
-        let raceWorkRan = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let enqueuedRace = engine.enqueueAudioSessionPreviewIfCallInactive(
-            eventName: "notifPreview.activate",
-            work: {
-                raceWorkRan.withLock { $0 = true }
-            },
-            onComplete: {
-                raceCompletionRan = true
+            // 2. Active call (.listening): returns false, never mutates AVAudioSession, and still runs onComplete gracefully.
+            events.withLock { $0.removeAll() }
+            engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .listening)
+            var activeCompletionRan = false
+            let activeWorkRan = OSAllocatedUnfairLock<Bool>(initialState: false)
+            let enqueuedWhileActive = engine.enqueueAudioSessionPreviewIfCallInactive(
+                eventName: "notifPreview.activate",
+                work: {
+                    activeWorkRan.withLock { $0 = true }
+                },
+                onComplete: {
+                    activeCompletionRan = true
+                }
+            )
+            #expect(enqueuedWhileActive == false)
+            #expect(activeCompletionRan == true)
+            #expect(activeWorkRan.withLock { $0 } == false)
+
+            let deactivateWhileActive = engine.enqueueAudioSessionPreviewIfCallInactive(
+                eventName: "notifPreview.deactivate",
+                work: {
+                    activeWorkRan.withLock { $0 = true }
+                }
+            )
+            #expect(deactivateWhileActive == false)
+            try await Task.sleep(nanoseconds: 30_000_000)
+            #expect(activeWorkRan.withLock { $0 } == false)
+            #expect(events.withLock { $0.isEmpty })
+
+            // 3. TOCTOU race: enqueued while .ended, then call becomes .connecting before audioSessionQueue runs -> skipped off-main!
+            engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64", state: .ended)
+            let gate = DispatchSemaphore(value: 0)
+            VoiceCallEngine.audioSessionQueue.async {
+                gate.wait()
             }
-        )
-        #expect(enqueuedRace == true)
-        engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64-2", state: .connecting)
-        gate.signal()
+            var raceCompletionRan = false
+            let raceWorkRan = OSAllocatedUnfairLock<Bool>(initialState: false)
+            let enqueuedRace = engine.enqueueAudioSessionPreviewIfCallInactive(
+                eventName: "notifPreview.activate",
+                work: {
+                    raceWorkRan.withLock { $0 = true }
+                },
+                onComplete: {
+                    raceCompletionRan = true
+                }
+            )
+            #expect(enqueuedRace == true)
+            engine.setCallIdentityForTesting(agentId: "bot-w64", callId: "call-w64-2", state: .connecting)
+            gate.signal()
 
-        for _ in 0..<50 {
-            if raceCompletionRan { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
+            for _ in 0..<50 {
+                if raceCompletionRan { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(raceCompletionRan == true)
+            #expect(raceWorkRan.withLock { $0 } == false)
+            #expect(events.withLock { $0.isEmpty })
         }
-        #expect(raceCompletionRan == true)
-        #expect(raceWorkRan.withLock { $0 } == false)
-        #expect(events.withLock { $0.isEmpty })
     }
 
     // MARK: - P2 #3: LiveActivityOperationCoordinator tailTaskById pruning

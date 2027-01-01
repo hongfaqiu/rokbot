@@ -345,75 +345,76 @@ struct Wave54iOSHardeningTests {
     @MainActor
     @Test("P1-2: AudioHelper serializes and waits on audioSessionQueue before playback and dictation start")
     func audioHelperWaitsForAudioSessionQueueOrdering() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let helper = AudioHelper()
-        let wav = VoiceCallToneSynthesizer.synthesizeWAV(kind: .connect)
-
-        // Enqueue a delayed sentinel on audioSessionQueue, then call sync playAudioData.
-        // playAudioData MUST wait until both sentinel and playback.activate finish off-main before returning.
-        VoiceCallEngine.audioSessionQueue.async {
-            Thread.sleep(forTimeInterval: 0.03)
-            events.withLock { $0.append(("sentinel.done", Thread.isMainThread)) }
-        }
-        try helper.playAudioData(wav, label: "Sync Ordered")
-        let afterSyncPlay = events.withLock { $0 }
-        #expect(afterSyncPlay.map(\.0) == ["sentinel.done", "playback.activate"])
-        #expect(afterSyncPlay.allSatisfy { !$0.1 })
-        helper.stopPlayback()
-
-        // Wait for stop deactivation to settle, then verify playStreamURL ordering as well.
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "playback.stop.deactivate" }) }) { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        events.withLock { $0.removeAll() }
-
-        VoiceCallEngine.audioSessionQueue.async {
-            Thread.sleep(forTimeInterval: 0.03)
-            events.withLock { $0.append(("sentinel.stream.done", Thread.isMainThread)) }
-        }
-        helper.playStreamURL(URL(string: "https://example.com/audio.mp3")!, label: "Stream Ordered")
-        let afterSyncStream = events.withLock { $0 }
-        #expect(afterSyncStream.map(\.0) == ["sentinel.stream.done", "playback.activate"])
-        #expect(afterSyncStream.allSatisfy { !$0.1 })
-        helper.stopPlayback()
-
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "playback.stop.deactivate" }) }) { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        events.withLock { $0.removeAll() }
-
-        // Async playAudioDataAsync cancels cleanly if stopPlayback runs while waiting on audioSessionQueue.
-        VoiceCallEngine.audioSessionQueue.async {
-            Thread.sleep(forTimeInterval: 0.04)
-            events.withLock { $0.append(("sentinel.async.done", Thread.isMainThread)) }
-        }
-        var asyncFinishedCount = 0
-        let asyncPlayTask = Task { @MainActor in
-            try await helper.playAudioDataAsync(wav, label: "Async Cancelled") {
-                asyncFinishedCount += 1
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
             }
-        }
-        try await Task.sleep(nanoseconds: 10_000_000)
-        helper.stopPlayback()
-        try await asyncPlayTask.value
-        #expect(helper.isPlayingTTS == false)
-        #expect(asyncFinishedCount == 1)
 
-        // Async startDictationRecording runs dictation.activate off-main before AVAudioRecorder.record().
-        events.withLock { $0.removeAll() }
-        do {
-            try await helper.startDictationRecording()
-            #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.activate" && $0.1 == false }) })
-            _ = helper.stopDictationRecording()
-        } catch {
-            #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.activate" && $0.1 == false }) })
+            let helper = AudioHelper()
+            let wav = VoiceCallToneSynthesizer.synthesizeWAV(kind: .connect)
+
+            // Enqueue a delayed sentinel on audioSessionQueue, then call sync playAudioData.
+            // playAudioData MUST wait until both sentinel and playback.activate finish off-main before returning.
+            VoiceCallEngine.audioSessionQueue.async {
+                Thread.sleep(forTimeInterval: 0.03)
+                events.withLock { $0.append(("sentinel.done", Thread.isMainThread)) }
+            }
+            try helper.playAudioData(wav, label: "Sync Ordered")
+            let afterSyncPlay = events.withLock { $0 }
+            #expect(afterSyncPlay.map(\.0) == ["sentinel.done", "playback.activate"])
+            #expect(afterSyncPlay.allSatisfy { !$0.1 })
+            helper.stopPlayback()
+
+            // Wait for stop deactivation to settle, then verify playStreamURL ordering as well.
+            for _ in 0..<50 {
+                if events.withLock({ $0.contains(where: { $0.0 == "playback.stop.deactivate" }) }) { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            events.withLock { $0.removeAll() }
+
+            VoiceCallEngine.audioSessionQueue.async {
+                Thread.sleep(forTimeInterval: 0.03)
+                events.withLock { $0.append(("sentinel.stream.done", Thread.isMainThread)) }
+            }
+            helper.playStreamURL(URL(string: "https://example.com/audio.mp3")!, label: "Stream Ordered")
+            let afterSyncStream = events.withLock { $0 }
+            #expect(afterSyncStream.map(\.0) == ["sentinel.stream.done", "playback.activate"])
+            #expect(afterSyncStream.allSatisfy { !$0.1 })
+            helper.stopPlayback()
+
+            for _ in 0..<50 {
+                if events.withLock({ $0.contains(where: { $0.0 == "playback.stop.deactivate" }) }) { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            events.withLock { $0.removeAll() }
+
+            // Async playAudioDataAsync cancels cleanly if stopPlayback runs while waiting on audioSessionQueue.
+            VoiceCallEngine.audioSessionQueue.async {
+                Thread.sleep(forTimeInterval: 0.04)
+                events.withLock { $0.append(("sentinel.async.done", Thread.isMainThread)) }
+            }
+            var asyncFinishedCount = 0
+            let asyncPlayTask = Task { @MainActor in
+                try await helper.playAudioDataAsync(wav, label: "Async Cancelled") {
+                    asyncFinishedCount += 1
+                }
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+            helper.stopPlayback()
+            try await asyncPlayTask.value
+            #expect(helper.isPlayingTTS == false)
+            #expect(asyncFinishedCount == 1)
+
+            // Async startDictationRecording runs dictation.activate off-main before AVAudioRecorder.record().
+            events.withLock { $0.removeAll() }
+            do {
+                try await helper.startDictationRecording()
+                #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.activate" && $0.1 == false }) })
+                _ = helper.stopDictationRecording()
+            } catch {
+                #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.activate" && $0.1 == false }) })
+            }
         }
     }
 

@@ -321,33 +321,34 @@ struct Wave46SecurityAndConcurrencyTests {
     @MainActor
     @Test("VoiceCallEngine.applyAudioRoute and AudioHelper audio session operations run off MainActor on audioSessionQueue and deactivate on stop")
     func voiceAudioSessionRunsOffMainAndDeactivates() async throws {
-        let events = Wave46LockedBox<[(String, Bool)]>([])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withValue { $0.append((name, isMain)) }
+        try await withExclusiveAudioSessionQueue {
+            let events = Wave46LockedBox<[(String, Bool)]>([])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withValue { $0.append((name, isMain)) }
+            }
+
+            let client = RokBotHTTPClient(baseURL: URL(string: "https://paired.example.com"), token: "tok")
+            let engine = VoiceCallEngine(http: client)
+            engine.applyAudioRoute(.bluetooth)
+            #expect(engine.outputRoute == .bluetooth)
+            #expect(engine.isSpeakerOn == false)
+
+            let helper = AudioHelper()
+            let wav = VoiceCallToneSynthesizer.synthesizeWAV(kind: .connect)
+            try helper.playAudioData(wav, label: "TTS")
+            helper.stopPlayback()
+
+            for _ in 0..<50 {
+                let count = events.withValue { $0.count }
+                if count >= 3 { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+
+            let recorded = events.withValue { $0 }
+            #expect(recorded.contains(where: { $0.0 == "applyAudioRoute:bluetooth" && $0.1 == false }))
+            #expect(recorded.contains(where: { $0.0 == "playback.activate" && $0.1 == false }))
+            #expect(recorded.contains(where: { $0.0 == "playback.stop.deactivate" && $0.1 == false }))
         }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let client = RokBotHTTPClient(baseURL: URL(string: "https://paired.example.com"), token: "tok")
-        let engine = VoiceCallEngine(http: client)
-        engine.applyAudioRoute(.bluetooth)
-        #expect(engine.outputRoute == .bluetooth)
-        #expect(engine.isSpeakerOn == false)
-
-        let helper = AudioHelper()
-        let wav = VoiceCallToneSynthesizer.synthesizeWAV(kind: .connect)
-        try helper.playAudioData(wav, label: "TTS")
-        helper.stopPlayback()
-
-        for _ in 0..<50 {
-            let count = events.withValue { $0.count }
-            if count >= 3 { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-
-        let recorded = events.withValue { $0 }
-        #expect(recorded.contains(where: { $0.0 == "applyAudioRoute:bluetooth" && $0.1 == false }))
-        #expect(recorded.contains(where: { $0.0 == "playback.activate" && $0.1 == false }))
-        #expect(recorded.contains(where: { $0.0 == "playback.stop.deactivate" && $0.1 == false }))
     }
 
     @Test("RokBotHTTPClient.rewrittenRequest compares parsed origin/port and download helpers fail over Tailcat->direct and invoke onUnauthorized on 401")
@@ -423,5 +424,56 @@ struct Wave46SecurityAndConcurrencyTests {
         }
         try await Task.sleep(nanoseconds: 20_000_000)
         #expect(unauthCount.withValue { $0 } == 1)
+    }
+}
+
+private actor AudioSessionQueueHookGate {
+    static let shared = AudioSessionQueueHookGate()
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { cont in
+            waiters.append(cont)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            busy = false
+        }
+    }
+}
+
+@MainActor
+func withExclusiveAudioSessionQueue<T>(
+    _ body: @MainActor () async throws -> T
+) async rethrows -> T {
+    await AudioSessionQueueHookGate.shared.acquire()
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        VoiceCallEngine.audioSessionQueue.async { cont.resume() }
+    }
+    do {
+        let value = try await body()
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            VoiceCallEngine.audioSessionQueue.async { cont.resume() }
+        }
+        VoiceCallEngine.onAudioSessionQueueEventForTesting = nil
+        await AudioSessionQueueHookGate.shared.release()
+        return value
+    } catch {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            VoiceCallEngine.audioSessionQueue.async { cont.resume() }
+        }
+        VoiceCallEngine.onAudioSessionQueueEventForTesting = nil
+        await AudioSessionQueueHookGate.shared.release()
+        throw error
     }
 }

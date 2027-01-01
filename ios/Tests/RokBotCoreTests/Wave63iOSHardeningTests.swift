@@ -34,101 +34,103 @@ struct Wave63iOSHardeningTests {
     @MainActor
     @Test("P2-2: VoiceReplayAudioSessionCoordinator activates and deactivates off MainActor on audioSessionQueue in FIFO order")
     func voiceReplayAudioSessionRunsOffMainAndDeactivates() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let coordinator = VoiceReplayAudioSessionCoordinator()
-        // Deactivating before any activation is a no-op.
-        coordinator.deactivateIfActive()
-        #expect(coordinator.isAudioSessionActive == false)
-
-        // Block audioSessionQueue briefly so FIFO ordering is deterministic.
-        VoiceCallEngine.audioSessionQueue.async {
-            Thread.sleep(forTimeInterval: 0.02)
-            events.withLock { $0.append(("sentinel.done", Thread.isMainThread)) }
-        }
-
-        let activated = await coordinator.activateForReplay()
-        #expect(activated == true)
-        #expect(coordinator.isAudioSessionActive == true)
-
-        coordinator.deactivateIfActive()
-        #expect(coordinator.isAudioSessionActive == false)
-        // Second deactivation when already inactive must be a no-op.
-        coordinator.deactivateIfActive()
-
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "replay.deactivate" }) }) {
-                break
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
             }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
 
-        let recorded = events.withLock { $0 }
-        #expect(recorded.map(\.0) == ["sentinel.done", "replay.activate", "replay.deactivate"])
-        #expect(recorded.allSatisfy { !$0.1 })
+            let coordinator = VoiceReplayAudioSessionCoordinator()
+            // Deactivating before any activation is a no-op.
+            coordinator.deactivateIfActive()
+            #expect(coordinator.isAudioSessionActive == false)
+
+            // Block audioSessionQueue briefly so FIFO ordering is deterministic.
+            VoiceCallEngine.audioSessionQueue.async {
+                Thread.sleep(forTimeInterval: 0.02)
+                events.withLock { $0.append(("sentinel.done", Thread.isMainThread)) }
+            }
+
+            let activated = await coordinator.activateForReplay()
+            #expect(activated == true)
+            #expect(coordinator.isAudioSessionActive == true)
+
+            coordinator.deactivateIfActive()
+            #expect(coordinator.isAudioSessionActive == false)
+            // Second deactivation when already inactive must be a no-op.
+            coordinator.deactivateIfActive()
+
+            for _ in 0..<50 {
+                if events.withLock({ $0.contains(where: { $0.0 == "replay.deactivate" }) }) {
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+
+            let recorded = events.withLock { $0 }
+            #expect(recorded.map(\.0) == ["sentinel.done", "replay.activate", "replay.deactivate"])
+            #expect(recorded.allSatisfy { !$0.1 })
+        }
     }
 
     @MainActor
     @Test("P2-2: VoiceReplayAudioSessionCoordinator deactivates in FIFO order if stopped while activation is in-flight, and on deinit")
     func voiceReplayCoordinatorCancelsInFlightActivationAndDeactivatesOnDeinit() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        // 1. In-flight activation superseded by stop -> deactivateIfActive()
-        do {
-            let coordinator = VoiceReplayAudioSessionCoordinator()
-            let gate = DispatchSemaphore(value: 0)
-            VoiceCallEngine.audioSessionQueue.async {
-                gate.wait()
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
             }
 
-            let activateTask = Task { @MainActor in
-                await coordinator.activateForReplay()
+            // 1. In-flight activation superseded by stop -> deactivateIfActive()
+            do {
+                let coordinator = VoiceReplayAudioSessionCoordinator()
+                let gate = DispatchSemaphore(value: 0)
+                VoiceCallEngine.audioSessionQueue.async {
+                    gate.wait()
+                }
+
+                let activateTask = Task { @MainActor in
+                    await coordinator.activateForReplay()
+                }
+                // Let activateTask enqueue replay.activate behind the gate.
+                try await Task.sleep(nanoseconds: 20_000_000)
+                coordinator.deactivateIfActive()
+                gate.signal()
+
+                let stillValid = await activateTask.value
+                #expect(stillValid == false)
+                #expect(coordinator.isAudioSessionActive == false)
+
+                for _ in 0..<50 {
+                    if events.withLock({ $0.count >= 2 }) {
+                        break
+                    }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                let recorded = events.withLock { $0 }
+                #expect(recorded.map(\.0) == ["replay.activate", "replay.deactivate"])
+                #expect(recorded.allSatisfy { !$0.1 })
             }
-            // Let activateTask enqueue replay.activate behind the gate.
-            try await Task.sleep(nanoseconds: 20_000_000)
-            coordinator.deactivateIfActive()
-            gate.signal()
 
-            let stillValid = await activateTask.value
-            #expect(stillValid == false)
-            #expect(coordinator.isAudioSessionActive == false)
-
+            // 2. Active coordinator released without explicit stop deactivates on deinit
+            events.withLock { $0.removeAll() }
+            do {
+                var coordinator: VoiceReplayAudioSessionCoordinator? = VoiceReplayAudioSessionCoordinator()
+                let ok = await coordinator?.activateForReplay()
+                #expect(ok == true)
+                coordinator = nil
+            }
             for _ in 0..<50 {
-                if events.withLock({ $0.count >= 2 }) {
+                if events.withLock({ $0.contains(where: { $0.0 == "replay.deactivate" }) }) {
                     break
                 }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            let recorded = events.withLock { $0 }
-            #expect(recorded.map(\.0) == ["replay.activate", "replay.deactivate"])
-            #expect(recorded.allSatisfy { !$0.1 })
+            let deinitRecorded = events.withLock { $0 }
+            #expect(deinitRecorded.map(\.0) == ["replay.activate", "replay.deactivate"])
+            #expect(deinitRecorded.allSatisfy { !$0.1 })
         }
-
-        // 2. Active coordinator released without explicit stop deactivates on deinit
-        events.withLock { $0.removeAll() }
-        do {
-            var coordinator: VoiceReplayAudioSessionCoordinator? = VoiceReplayAudioSessionCoordinator()
-            let ok = await coordinator?.activateForReplay()
-            #expect(ok == true)
-            coordinator = nil
-        }
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "replay.deactivate" }) }) {
-                break
-            }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        let deinitRecorded = events.withLock { $0 }
-        #expect(deinitRecorded.map(\.0) == ["replay.activate", "replay.deactivate"])
-        #expect(deinitRecorded.allSatisfy { !$0.1 })
     }
 
     // MARK: - P2 #3: PersistenceStore.pruneTailLRU evicts deleted keys from knownTailKeys

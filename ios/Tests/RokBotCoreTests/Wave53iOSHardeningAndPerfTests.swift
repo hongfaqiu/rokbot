@@ -425,11 +425,13 @@ struct Wave53iOSHardeningAndPerfTests {
             preferTailcat: true,
             explicitTailcatLink: tcLink
         )
-        // Wait for login's background scheduleTailcatActivation to finish, then stop Tailcat and enter background
-        for _ in 0..<50 {
-            if await session2.tailcat.currentLocalURL() != nil { break }
+        // Wait for login's background scheduleTailcatActivation to finish before stopping Tailcat and entering background
+        for _ in 0..<300 {
+            let tcReady = await session2.tailcat.currentLocalURL() != nil
+            if session2.isTailcatActive && tcReady { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        #expect(session2.isTailcatActive == true)
         await session2.tailcat.stop()
         session2.handleScenePhase(.background)
         #expect(await session2.tailcat.currentLocalURL() == nil)
@@ -503,35 +505,36 @@ struct Wave53iOSHardeningAndPerfTests {
     @MainActor
     @Test("AudioHelper.startDictationRecording deactivates audio session on failure")
     func dictationStartFailureDeactivatesAudioSession() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
+            }
 
-        let helper = AudioHelper()
-        // Empty settings or invalid state: test startDictationRecording cleanup if recorder fails,
-        // or ensure successful recording + stop cleans up off-main.
-        do {
-            try await helper.startDictationRecording()
-            _ = helper.stopDictationRecording()
-        } catch {
-            // If simulator/headless audio device rejects AVAudioRecorder, startFailed.deactivate must fire
+            let helper = AudioHelper()
+            // Empty settings or invalid state: test startDictationRecording cleanup if recorder fails,
+            // or ensure successful recording + stop cleans up off-main.
+            do {
+                try await helper.startDictationRecording()
+                _ = helper.stopDictationRecording()
+            } catch {
+                // If simulator/headless audio device rejects AVAudioRecorder, startFailed.deactivate must fire
+                for _ in 0..<50 {
+                    if events.withLock({ $0.contains(where: { $0.0 == "dictation.startFailed.deactivate" }) }) {
+                        break
+                    }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.startFailed.deactivate" && $0.1 == false }) })
+                return
+            }
             for _ in 0..<50 {
-                if events.withLock({ $0.contains(where: { $0.0 == "dictation.startFailed.deactivate" }) }) {
+                if events.withLock({ $0.contains(where: { $0.0 == "dictation.stop.deactivate" }) }) {
                     break
                 }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.startFailed.deactivate" && $0.1 == false }) })
-            return
+            #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.stop.deactivate" && $0.1 == false }) })
         }
-        for _ in 0..<50 {
-            if events.withLock({ $0.contains(where: { $0.0 == "dictation.stop.deactivate" }) }) {
-                break
-            }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        #expect(events.withLock { $0.contains(where: { $0.0 == "dictation.stop.deactivate" && $0.1 == false }) })
     }
 }

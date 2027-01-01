@@ -204,92 +204,94 @@ struct Wave62iOSHardeningTests {
     @MainActor
     @Test("P1-2: handleAudioRouteChange never starts audioEngine while isAudioInterrupted is true")
     func voiceCallRouteChangeDoesNotRestartEngineWhileInterrupted() async throws {
-        let engine = VoiceCallEngine(http: RokBotHTTPClient())
-        engine.setCallIdentityForTesting(agentId: "bot-1", callId: "call-w62-int", state: .listening)
-        engine.setAudioEngineForTesting(AVAudioEngine())
+        try await withExclusiveAudioSessionQueue {
+            let engine = VoiceCallEngine(http: RokBotHTTPClient())
+            engine.setCallIdentityForTesting(agentId: "bot-1", callId: "call-w62-int", state: .listening)
+            engine.setAudioEngineForTesting(AVAudioEngine())
 
-        let queueEvents = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            queueEvents.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let engineStartCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
-        engine.onAudioEngineStartForTesting = {
-            engineStartCalls.withLock { $0 += 1 }
-        }
-        var resumedCalls = 0
-        engine.onAudioEngineResumedForTesting = {
-            resumedCalls += 1
-        }
-
-        engine.handleAudioInterruption(began: true, shouldResume: false)
-        #expect(engine.isAudioInterrupted == true)
-
-        engine.handleAudioRouteChange(outputsContainSpeaker: true, outputsContainBluetooth: false)
-        #expect(engine.outputRoute == .speaker)
-        #expect(engine.isSpeakerOn == true)
-
-        // Wait briefly for the async route query to run on audioSessionQueue.
-        for _ in 0..<40 {
-            if queueEvents.withLock({ $0.contains(where: { $0.0 == "route.queryAvailableInputs" }) }) {
-                break
+            let queueEvents = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                queueEvents.withLock { $0.append((name, isMain)) }
             }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
 
-        let events = queueEvents.withLock { $0 }
-        #expect(events.contains(where: { $0.0 == "route.queryAvailableInputs" && $0.1 == false }))
-        #expect(!events.contains(where: { $0.0 == "routeChange.engineStart" }))
-        #expect(engineStartCalls.withLock { $0 } == 0)
-        #expect(resumedCalls == 0)
+            let engineStartCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+            engine.onAudioEngineStartForTesting = {
+                engineStartCalls.withLock { $0 += 1 }
+            }
+            var resumedCalls = 0
+            engine.onAudioEngineResumedForTesting = {
+                resumedCalls += 1
+            }
+
+            engine.handleAudioInterruption(began: true, shouldResume: false)
+            #expect(engine.isAudioInterrupted == true)
+
+            engine.handleAudioRouteChange(outputsContainSpeaker: true, outputsContainBluetooth: false)
+            #expect(engine.outputRoute == .speaker)
+            #expect(engine.isSpeakerOn == true)
+
+            // Wait briefly for the async route query to run on audioSessionQueue.
+            for _ in 0..<40 {
+                if queueEvents.withLock({ $0.contains(where: { $0.0 == "route.queryAvailableInputs" }) }) {
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+
+            let events = queueEvents.withLock { $0 }
+            #expect(events.contains(where: { $0.0 == "route.queryAvailableInputs" && $0.1 == false }))
+            #expect(!events.contains(where: { $0.0 == "routeChange.engineStart" }))
+            #expect(engineStartCalls.withLock { $0 } == 0)
+            #expect(resumedCalls == 0)
+        }
     }
 
     @MainActor
     @Test("P1-2: handleAudioRouteChange offloads route query and audioEngine.start() to audioSessionQueue when active and not interrupted")
     func voiceCallRouteChangeOffloadsQueryAndEngineStartOffMain() async throws {
-        let engine = VoiceCallEngine(http: RokBotHTTPClient())
-        engine.setCallIdentityForTesting(agentId: "bot-1", callId: "call-w62-active", state: .listening)
-        engine.setAudioEngineForTesting(AVAudioEngine())
+        try await withExclusiveAudioSessionQueue {
+            let engine = VoiceCallEngine(http: RokBotHTTPClient())
+            engine.setCallIdentityForTesting(agentId: "bot-1", callId: "call-w62-active", state: .listening)
+            engine.setAudioEngineForTesting(AVAudioEngine())
 
-        let queueEvents = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            queueEvents.withLock { $0.append((name, isMain)) }
-        }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let startIsMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
-        engine.onAudioEngineStartForTesting = {
-            startIsMain.withLock { $0 = Thread.isMainThread }
-        }
-        var resumedCalls = 0
-        engine.onAudioEngineResumedForTesting = {
-            resumedCalls += 1
-        }
-
-        engine.handleAudioRouteChange(outputsContainSpeaker: false, outputsContainBluetooth: false)
-        #expect(engine.outputRoute == .earpiece)
-        #expect(engine.isSpeakerOn == false)
-
-        for _ in 0..<50 {
-            if resumedCalls >= 1 && startIsMain.withLock({ $0 != nil }) {
-                break
+            let queueEvents = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                queueEvents.withLock { $0.append((name, isMain)) }
             }
-            try await Task.sleep(nanoseconds: 10_000_000)
+
+            let startIsMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+            engine.onAudioEngineStartForTesting = {
+                startIsMain.withLock { $0 = Thread.isMainThread }
+            }
+            var resumedCalls = 0
+            engine.onAudioEngineResumedForTesting = {
+                resumedCalls += 1
+            }
+
+            engine.handleAudioRouteChange(outputsContainSpeaker: false, outputsContainBluetooth: false)
+            #expect(engine.outputRoute == .earpiece)
+            #expect(engine.isSpeakerOn == false)
+
+            for _ in 0..<50 {
+                if resumedCalls >= 1 && startIsMain.withLock({ $0 != nil }) {
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+
+            let events = queueEvents.withLock { $0 }
+            #expect(events.contains(where: { $0.0 == "route.queryAvailableInputs" && $0.1 == false }))
+            #expect(events.contains(where: { $0.0 == "routeChange.engineStart" && $0.1 == false }))
+            #expect(startIsMain.withLock { $0 } == false)
+            #expect(resumedCalls == 1)
+
+            // Rapid refreshAvailableAudioRoutes() followed by bluetooth route change must not clobber hasBluetoothAudio.
+            engine.refreshAvailableAudioRoutes()
+            engine.handleAudioRouteChange(outputsContainSpeaker: false, outputsContainBluetooth: true)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            #expect(engine.hasBluetoothAudio == true)
+            #expect(engine.outputRoute == .bluetooth)
         }
-
-        let events = queueEvents.withLock { $0 }
-        #expect(events.contains(where: { $0.0 == "route.queryAvailableInputs" && $0.1 == false }))
-        #expect(events.contains(where: { $0.0 == "routeChange.engineStart" && $0.1 == false }))
-        #expect(startIsMain.withLock { $0 } == false)
-        #expect(resumedCalls == 1)
-
-        // Rapid refreshAvailableAudioRoutes() followed by bluetooth route change must not clobber hasBluetoothAudio.
-        engine.refreshAvailableAudioRoutes()
-        engine.handleAudioRouteChange(outputsContainSpeaker: false, outputsContainBluetooth: true)
-        try await Task.sleep(nanoseconds: 60_000_000)
-        #expect(engine.hasBluetoothAudio == true)
-        #expect(engine.outputRoute == .bluetooth)
     }
 
     // MARK: - P2 #3: BotDetailViewModel.load() Deferred Task Cancellation & Deinit Cleanup

@@ -282,26 +282,27 @@ struct Wave55iOSHardeningTests {
     @MainActor
     @Test("P2-5: Fallback TTS audio session config serializes off-main on VoiceCallEngine.audioSessionQueue in FIFO order")
     func fallbackTTSAudioSessionQueueOrdering() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            VoiceCallEngine.onAudioSessionQueueEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
+            }
+
+            let store = try PersistenceStore(databaseURL: nil)
+            let http = RokBotHTTPClient(baseURL: URL(string: "http://localhost:8000"), token: "tok")
+            let engine = VoiceCallEngine(http: http, store: store)
+
+            // Enqueue a delayed sentinel on audioSessionQueue, switch route to bluetooth, then run fallback TTS prep.
+            VoiceCallEngine.audioSessionQueue.async {
+                Thread.sleep(forTimeInterval: 0.03)
+                events.withLock { $0.append(("sentinel.done", Thread.isMainThread)) }
+            }
+            engine.applyAudioRoute(.bluetooth)
+            await engine.prepareAudioSessionForFallbackTTS()
+
+            let recorded = events.withLock { $0 }
+            #expect(recorded.map(\.0) == ["sentinel.done", "applyAudioRoute:bluetooth", "fallbackTTS:bluetooth"])
+            #expect(recorded.allSatisfy { !$0.1 })
         }
-        defer { VoiceCallEngine.onAudioSessionQueueEventForTesting = nil }
-
-        let store = try PersistenceStore(databaseURL: nil)
-        let http = RokBotHTTPClient(baseURL: URL(string: "http://localhost:8000"), token: "tok")
-        let engine = VoiceCallEngine(http: http, store: store)
-
-        // Enqueue a delayed sentinel on audioSessionQueue, switch route to bluetooth, then run fallback TTS prep.
-        VoiceCallEngine.audioSessionQueue.async {
-            Thread.sleep(forTimeInterval: 0.03)
-            events.withLock { $0.append(("sentinel.done", Thread.isMainThread)) }
-        }
-        engine.applyAudioRoute(.bluetooth)
-        await engine.prepareAudioSessionForFallbackTTS()
-
-        let recorded = events.withLock { $0 }
-        #expect(recorded.map(\.0) == ["sentinel.done", "applyAudioRoute:bluetooth", "fallbackTTS:bluetooth"])
-        #expect(recorded.allSatisfy { !$0.1 })
     }
 }
