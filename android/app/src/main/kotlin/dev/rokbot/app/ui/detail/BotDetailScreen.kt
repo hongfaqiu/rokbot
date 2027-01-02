@@ -167,6 +167,25 @@ fun BotDetailScreen(
     var ensuringBox by remember { mutableStateOf(false) }
     var compacting by remember { mutableStateOf(false) }
     var duplicating by remember { mutableStateOf(false) }
+    var quickActions by remember(agentId, agent.isGroup) {
+        mutableStateOf(BotDetailQuickActionStore.resolve(context, agentId, agent.isGroup))
+    }
+    var didInitQuickActions by remember(agentId, agent.isGroup) { mutableStateOf(false) }
+    val quickActionsScrollState = rememberScrollState()
+    LaunchedEffect(quickActions) {
+        if (!didInitQuickActions) {
+            didInitQuickActions = true
+        } else {
+            quickActionsScrollState.animateScrollTo(0)
+        }
+    }
+
+    fun recordQuickAction(action: BotDetailQuickActionId, fromTopPill: Boolean) {
+        val updated = BotDetailQuickActionStore.recordAndResolve(context, agentId, agent.isGroup, action)
+        if (!fromTopPill || !action.isInPlaceToggle) {
+            quickActions = updated
+        }
+    }
 
     fun ok(zh: String, en: String) {
         haptics.confirm()
@@ -356,80 +375,228 @@ fun BotDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Hero quick-action pills: Voice, Search, Mute, Pin, Computer
+                // Hero quick-action pills: dynamically ordered by frecency (per-bot + global)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .holdBackSwipeWhileDragging()
-                        .horizontalScroll(rememberScrollState()),
+                        .horizontalScroll(quickActionsScrollState),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!agent.isGroup) {
-                        HeroQuickActionPill(
-                            icon = Icons.Rounded.Call,
-                            label = tr("通话", "Voice"),
-                            onClick = {
-                                haptics.tick()
-                                if (voiceCallController != null) {
-                                    voiceCallController.startOrExpandCall(agent, homeState.agents, gatewayUrl)
-                                } else {
-                                    fail(null, "语音通话当前不可用", "Voice call unavailable")
-                                }
-                            }
-                        )
-                    }
-                    HeroQuickActionPill(
-                        icon = Icons.Rounded.Search,
-                        label = tr("搜索", "Search"),
-                        onClick = {
-                            haptics.tick()
-                            onOpenSearch(agentId)
-                        }
-                    )
-                    HeroQuickActionPill(
-                        icon = if (agent.notifyOnUpdatesEnabled) Icons.Rounded.NotificationsNone else Icons.Rounded.NotificationsOff,
-                        label = if (agent.notifyOnUpdatesEnabled) tr("静音", "Mute") else tr("已静音", "Muted"),
-                        active = !agent.notifyOnUpdatesEnabled,
-                        onClick = {
-                            val nextEnabled = !agent.notifyOnUpdatesEnabled
-                            haptics.tick()
-                            scope.launch {
-                                runCatching { repository.setAgentNotify(agentId, nextEnabled) }
-                                    .onSuccess {
-                                        if (nextEnabled) ok("已开启此 Bot 通知", "Notifications unmuted")
-                                        else ok("已静音此 Bot 通知", "Notifications muted")
+                    quickActions.forEach { action ->
+                        key(action) {
+                            when (action) {
+                                BotDetailQuickActionId.VOICE -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Call,
+                                    label = tr("通话", "Voice"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.VOICE, fromTopPill = true)
+                                        if (voiceCallController != null) {
+                                            voiceCallController.startOrExpandCall(agent, homeState.agents, gatewayUrl)
+                                        } else {
+                                            fail(null, "语音通话当前不可用", "Voice call unavailable")
+                                        }
                                     }
-                                    .onFailure { fail(it, "更新通知失败", "Couldn't update mute state") }
-                            }
-                        }
-                    )
-                    HeroQuickActionPill(
-                        icon = Icons.Rounded.PushPin,
-                        label = if (isPinned) tr("已置顶", "Pinned") else tr("置顶", "Pin"),
-                        active = isPinned,
-                        onClick = {
-                            haptics.tick()
-                            scope.launch {
-                                runCatching { repository.togglePinAgent(agentId) }
-                                    .onSuccess {
-                                        if (!isPinned) ok("已置顶到首页", "Pinned to Home")
-                                        else ok("已取消置顶", "Unpinned")
+                                )
+                                BotDetailQuickActionId.SEARCH -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Search,
+                                    label = tr("搜索", "Search"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.SEARCH, fromTopPill = true)
+                                        onOpenSearch(agentId)
                                     }
-                                    .onFailure { fail(it, "置顶失败", "Couldn't update pin") }
+                                )
+                                BotDetailQuickActionId.MUTE -> HeroQuickActionPill(
+                                    icon = if (agent.notifyOnUpdatesEnabled) Icons.Rounded.NotificationsNone else Icons.Rounded.NotificationsOff,
+                                    label = if (agent.notifyOnUpdatesEnabled) tr("静音", "Mute") else tr("已静音", "Muted"),
+                                    active = !agent.notifyOnUpdatesEnabled,
+                                    onClick = {
+                                        val nextEnabled = !agent.notifyOnUpdatesEnabled
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.MUTE, fromTopPill = true)
+                                        scope.launch {
+                                            runCatching { repository.setAgentNotify(agentId, nextEnabled) }
+                                                .onSuccess {
+                                                    if (nextEnabled) ok("已开启此 Bot 通知", "Notifications unmuted")
+                                                    else ok("已静音此 Bot 通知", "Notifications muted")
+                                                }
+                                                .onFailure { fail(it, "更新通知失败", "Couldn't update mute state") }
+                                        }
+                                    }
+                                )
+                                BotDetailQuickActionId.PIN -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.PushPin,
+                                    label = if (isPinned) tr("已置顶", "Pinned") else tr("置顶", "Pin"),
+                                    active = isPinned,
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.PIN, fromTopPill = true)
+                                        scope.launch {
+                                            runCatching { repository.togglePinAgent(agentId) }
+                                                .onSuccess {
+                                                    if (!isPinned) ok("已置顶到首页", "Pinned to Home")
+                                                    else ok("已取消置顶", "Unpinned")
+                                                }
+                                                .onFailure { fail(it, "置顶失败", "Couldn't update pin") }
+                                        }
+                                    }
+                                )
+                                BotDetailQuickActionId.COMPUTER -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Computer,
+                                    label = tr("电脑", "Computer"),
+                                    active = boxStatus?.state == "running",
+                                    busy = ensuringBox,
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.COMPUTER, fromTopPill = true)
+                                        launchBotComputer()
+                                    }
+                                )
+                                BotDetailQuickActionId.MODEL -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Memory,
+                                    label = tr("模型", "Model"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.MODEL, fromTopPill = true)
+                                        showModelRouteSheet = true
+                                    }
+                                )
+                                BotDetailQuickActionId.USAGE -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.BarChart,
+                                    label = tr("用量", "Usage"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.USAGE, fromTopPill = true)
+                                        onOpenUsage(agentId)
+                                    }
+                                )
+                                BotDetailQuickActionId.CONTEXT -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.DataUsage,
+                                    label = tr("上下文", "Context"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.CONTEXT, fromTopPill = true)
+                                        runCatching { NativeActivityLauncher.launchBotContext(context, agentId, agent.name) }
+                                            .onFailure { fail(it, "无法打开上下文", "Couldn't open Context") }
+                                    }
+                                )
+                                BotDetailQuickActionId.TASKS -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.TaskAlt,
+                                    label = tr("任务进度", "Tasks"),
+                                    active = agent.activeProgress != null,
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.TASKS, fromTopPill = true)
+                                        runCatching { launchTaskProgressFor(context, agentId, agent.name) }
+                                            .onFailure { fail(it, "无法打开任务进度", "Couldn't open Task Progress") }
+                                    }
+                                )
+                                BotDetailQuickActionId.PROACTIVE -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Bolt,
+                                    label = tr("主动互动", "Proactive"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.PROACTIVE, fromTopPill = true)
+                                        runCatching { launchProactiveSettingsFor(context, agentId, agent.name) }
+                                            .onFailure { fail(it, "无法打开主动互动设置", "Couldn't open Proactive Interaction") }
+                                    }
+                                )
+                                BotDetailQuickActionId.LIBRARY -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.FolderOpen,
+                                    label = tr("资料库", "Library"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.LIBRARY, fromTopPill = true)
+                                        onOpenLibrary(agentId, agent.name)
+                                    }
+                                )
+                                BotDetailQuickActionId.ROUTINES -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Schedule,
+                                    label = tr("例行任务", "Routines"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.ROUTINES, fromTopPill = true)
+                                        showRoutinesSheet = true
+                                    }
+                                )
+                                BotDetailQuickActionId.INSTRUCTIONS -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Description,
+                                    label = tr("指令", "Instructions"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.INSTRUCTIONS, fromTopPill = true)
+                                        showInstructionsDialog = true
+                                    }
+                                )
+                                BotDetailQuickActionId.MEMORY -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.AutoStories,
+                                    label = tr("记忆", "Memory"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.MEMORY, fromTopPill = true)
+                                        showMemorySheet = true
+                                    }
+                                )
+                                BotDetailQuickActionId.SKILLS -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Psychology,
+                                    label = tr("技能", "Skills"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.SKILLS, fromTopPill = true)
+                                        showSkillsSheet = true
+                                    }
+                                )
+                                BotDetailQuickActionId.TOOLS -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Tune,
+                                    label = tr("工具权限", "Tools"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.TOOLS, fromTopPill = true)
+                                        onOpenToolsPermissions(agentId)
+                                    }
+                                )
+                                BotDetailQuickActionId.VAULT -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Key,
+                                    label = tr("密钥", "Vault"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.VAULT, fromTopPill = true)
+                                        onOpenVault(agentId)
+                                    }
+                                )
+                                BotDetailQuickActionId.APPEARANCE -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Palette,
+                                    label = tr("外观", "Style"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.APPEARANCE, fromTopPill = true)
+                                        onOpenAvatarStyle(agentId)
+                                    }
+                                )
+                                BotDetailQuickActionId.COMPACT -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Compress,
+                                    label = tr("压缩", "Compact"),
+                                    busy = compacting,
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.COMPACT, fromTopPill = true)
+                                        showCompactConfirm = true
+                                    }
+                                )
+                                BotDetailQuickActionId.MEMBERS -> HeroQuickActionPill(
+                                    icon = Icons.Rounded.Groups,
+                                    label = tr("群成员", "Members"),
+                                    onClick = {
+                                        haptics.tick()
+                                        recordQuickAction(BotDetailQuickActionId.MEMBERS, fromTopPill = true)
+                                        showMembersSheet = true
+                                    }
+                                )
                             }
                         }
-                    )
-                    if (!agent.isGroup) {
-                        HeroQuickActionPill(
-                            icon = Icons.Rounded.Computer,
-                            label = tr("电脑", "Computer"),
-                            busy = ensuringBox,
-                            onClick = {
-                                haptics.tick()
-                                launchBotComputer()
-                            }
-                        )
                     }
                 }
             }
@@ -444,7 +611,10 @@ fun BotDetailScreen(
                         title = tr("群成员 (${agent.memberIds.size}/6)", "Members (${agent.memberIds.size}/6)"),
                         subtitle = memberNames.joinToString(", ").ifBlank { tr("点击管理成员", "Tap to manage members") },
                         leadingIcon = Icons.Rounded.Groups,
-                        onClick = { showMembersSheet = true }
+                        onClick = {
+                            recordQuickAction(BotDetailQuickActionId.MEMBERS, fromTopPill = false)
+                            showMembersSheet = true
+                        }
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -475,13 +645,19 @@ fun BotDetailScreen(
                     InsetNavRow(
                         title = tr("模型", "Model"),
                         subtitle = modelSubtitle,
-                        onClick = { showModelRouteSheet = true }
+                        onClick = {
+                            recordQuickAction(BotDetailQuickActionId.MODEL, fromTopPill = false)
+                            showModelRouteSheet = true
+                        }
                     )
                     InsetDivider()
                     InsetNavRow(
                         title = tr("用量", "Usage"),
                         subtitle = tr("查看 Token 用量与请求统计", "View token usage & requests"),
-                        onClick = { onOpenUsage(agentId) }
+                        onClick = {
+                            recordQuickAction(BotDetailQuickActionId.USAGE, fromTopPill = false)
+                            onOpenUsage(agentId)
+                        }
                     )
                     InsetDivider()
                 }
@@ -497,6 +673,7 @@ fun BotDetailScreen(
                     title = tr("上下文窗口", "Context Window"),
                     subtitle = contextSubtitle,
                     onClick = {
+                        recordQuickAction(BotDetailQuickActionId.CONTEXT, fromTopPill = false)
                         runCatching { NativeActivityLauncher.launchBotContext(context, agentId, agent.name) }
                             .onFailure { fail(it, "无法打开上下文", "Couldn't open Context") }
                     }
@@ -526,6 +703,7 @@ fun BotDetailScreen(
                     title = tr("任务进度", "Task Progress"),
                     subtitle = taskSubtitle,
                     onClick = {
+                        recordQuickAction(BotDetailQuickActionId.TASKS, fromTopPill = false)
                         runCatching { launchTaskProgressFor(context, agentId, agent.name) }
                             .onFailure { fail(it, "无法打开任务进度", "Couldn't open Task Progress") }
                     }
@@ -538,6 +716,7 @@ fun BotDetailScreen(
                         title = tr("主动互动", "Proactive Interaction"),
                         subtitle = tr("配置主动关怀、频率与人设", "Configure proactive check-ins & persona"),
                         onClick = {
+                            recordQuickAction(BotDetailQuickActionId.PROACTIVE, fromTopPill = false)
                             runCatching { launchProactiveSettingsFor(context, agentId, agent.name) }
                                 .onFailure { fail(it, "无法打开主动互动设置", "Couldn't open Proactive Interaction") }
                         }
@@ -552,7 +731,10 @@ fun BotDetailScreen(
                 InsetNavRow(
                     title = tr("资料库", "Library"),
                     leadingIcon = Icons.Rounded.FolderOpen,
-                    onClick = { onOpenLibrary(agentId, agent.name) }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.LIBRARY, fromTopPill = false)
+                        onOpenLibrary(agentId, agent.name)
+                    }
                 )
                 if (!agent.isGroup) {
                     InsetDivider()
@@ -567,7 +749,10 @@ fun BotDetailScreen(
                         trailingText = boxLabel,
                         leadingIcon = Icons.Rounded.Computer,
                         enabled = !ensuringBox,
-                        onClick = { launchBotComputer() }
+                        onClick = {
+                            recordQuickAction(BotDetailQuickActionId.COMPUTER, fromTopPill = false)
+                            launchBotComputer()
+                        }
                     )
                     if (ensuringBox) {
                         LinearProgressIndicator(
@@ -585,7 +770,10 @@ fun BotDetailScreen(
                     title = tr("例行任务", "Routines"),
                     trailingText = if (automations.isNotEmpty()) "${automations.size}" else null,
                     leadingIcon = Icons.Rounded.Schedule,
-                    onClick = { showRoutinesSheet = true }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.ROUTINES, fromTopPill = false)
+                        showRoutinesSheet = true
+                    }
                 )
             }
 
@@ -598,7 +786,10 @@ fun BotDetailScreen(
                     subtitle = stripMarkdownForSubtitle(agent.description).takeIf { it.isNotBlank() }
                         ?: tr("点击设置 Bot 人设与指令", "Tap to set instructions"),
                     leadingIcon = Icons.Rounded.Description,
-                    onClick = { showInstructionsDialog = true }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.INSTRUCTIONS, fromTopPill = false)
+                        showInstructionsDialog = true
+                    }
                 )
                 if (!agent.isGroup) {
                     InsetDivider()
@@ -608,6 +799,7 @@ fun BotDetailScreen(
                         leadingIcon = Icons.Rounded.AutoStories,
                         onClick = {
                             haptics.tick()
+                            recordQuickAction(BotDetailQuickActionId.MEMORY, fromTopPill = false)
                             showMemorySheet = true
                         }
                     )
@@ -617,20 +809,29 @@ fun BotDetailScreen(
                     title = tr("技能", "Skills"),
                     trailingText = if (skills.isNotEmpty()) "${skills.size}" else null,
                     leadingIcon = Icons.Rounded.Psychology,
-                    onClick = { showSkillsSheet = true }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.SKILLS, fromTopPill = false)
+                        showSkillsSheet = true
+                    }
                 )
                 InsetDivider()
                 InsetNavRow(
                     title = tr("工具与权限", "Tools & Permissions"),
                     leadingIcon = Icons.Rounded.Tune,
-                    onClick = { onOpenToolsPermissions(agentId) }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.TOOLS, fromTopPill = false)
+                        onOpenToolsPermissions(agentId)
+                    }
                 )
                 InsetDivider()
                 InsetNavRow(
                     title = tr("密钥保险库", "Vault Secrets"),
                     subtitle = tr("管理此 Bot 的加密环境变量与密钥", "Manage encrypted secrets for this Bot"),
                     leadingIcon = Icons.Rounded.Key,
-                    onClick = { onOpenVault(agentId) }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.VAULT, fromTopPill = false)
+                        onOpenVault(agentId)
+                    }
                 )
                 if (!agent.isGroup) {
                     InsetDivider()
@@ -640,6 +841,7 @@ fun BotDetailScreen(
                         leadingIcon = Icons.Rounded.Palette,
                         onClick = {
                             haptics.tick()
+                            recordQuickAction(BotDetailQuickActionId.APPEARANCE, fromTopPill = false)
                             onOpenAvatarStyle(agentId)
                         }
                     )
@@ -655,7 +857,10 @@ fun BotDetailScreen(
                     leadingIcon = Icons.Rounded.Compress,
                     trailingIcon = null,
                     enabled = !compacting,
-                    onClick = { showCompactConfirm = true }
+                    onClick = {
+                        recordQuickAction(BotDetailQuickActionId.COMPACT, fromTopPill = false)
+                        showCompactConfirm = true
+                    }
                 )
                 if (compacting) {
                     LinearProgressIndicator(
@@ -674,6 +879,7 @@ fun BotDetailScreen(
                     checked = agent.notifyOnUpdatesEnabled,
                     leadingIcon = Icons.Rounded.NotificationsNone,
                     onCheckedChange = { enabled ->
+                        recordQuickAction(BotDetailQuickActionId.MUTE, fromTopPill = false)
                         scope.launch {
                             runCatching { repository.setAgentNotify(agentId, enabled) }
                                 .onSuccess {
