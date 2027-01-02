@@ -10268,7 +10268,12 @@ private fun TranscriptItemBody(
             agentId = agentId,
             repository = repository
         )
-        is NormalizedChatItem.RichCard -> RichCardBubbleView(item = item)
+        is NormalizedChatItem.RichCard -> RichCardBubbleView(
+            item = item,
+            agentId = agentId,
+            gatewayUrl = gatewayUrl,
+            repository = repository
+        )
         is NormalizedChatItem.SubagentRow -> SubagentRowView(item, allAgents = allAgents, gatewayUrl = gatewayUrl)
         is NormalizedChatItem.CompactionDivider -> CompactionDividerView()
         is NormalizedChatItem.TurnErrorChip -> TurnErrorChipView(item, onRetry = onRetryTurn)

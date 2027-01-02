@@ -12,6 +12,7 @@ import {
   runOasisAction,
 } from '../oasis-browser.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from '../vmprint-doc.js';
+import { extractDocumentHighlights } from '../card-renderer.js';
 import { hasForbiddenHiddenSegment } from './exec-box-cua.js';
 import { BOX_UNCONFIGURED_MSG, BOX_DISABLED_MSG } from './policy.js';
 import type { ToolExecutionResult, ToolExecOpts, ToolRunnerAccess } from './types.js';
@@ -94,6 +95,7 @@ export async function execPdfBrowserPluginsTool(
 
       const sendToChat = args.sendToChat !== false;
       const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
+      const docMeta = extractDocumentHighlights(md);
       return {
         output: {
           ok: true,
@@ -114,6 +116,26 @@ export async function execPdfBrowserPluginsTool(
                 mimeType: 'application/pdf',
                 sizeBytes: compiled.byteLength,
                 ...(caption ? { caption } : {}),
+              },
+              renderedCard: {
+                cardType: 'document-card',
+                title: title || safeName,
+                subtitle: `${compiled.pageCount} ${compiled.pageCount === 1 ? 'page' : 'pages'} · ${pageSize} · ${preset}`,
+                ...(docMeta.excerpt ? { summary: docMeta.excerpt } : {}),
+                data: {
+                  path: absPath,
+                  fileName: safeName,
+                  mimeType: 'application/pdf',
+                  pageCount: compiled.pageCount,
+                  sizeBytes: compiled.byteLength,
+                  preset,
+                  pageSize,
+                  engine: 'vmprint',
+                  usedCjkFont: compiled.usedCjkFont,
+                  highlights: docMeta.highlights,
+                  ...(docMeta.excerpt ? { excerpt: docMeta.excerpt } : {}),
+                  ...(caption ? { caption } : {}),
+                },
               },
             }
           : {}),
@@ -214,7 +236,26 @@ export async function execPdfBrowserPluginsTool(
         const caption = typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined;
         return {
           output: { ok: true, engine: 'oasis', path: absPath, fileName: safeName, sizeBytes: pdfBuf.length, url: res.output.url, sentToChat: sendToChat },
-          ...(sendToChat ? { fileAttachment: { path: absPath, fileName: safeName, mimeType: 'application/pdf', sizeBytes: pdfBuf.length, ...(caption ? { caption } : {}) } } : {}),
+          ...(sendToChat
+            ? {
+                fileAttachment: { path: absPath, fileName: safeName, mimeType: 'application/pdf', sizeBytes: pdfBuf.length, ...(caption ? { caption } : {}) },
+                renderedCard: {
+                  cardType: 'document-card',
+                  title: String(res.output.title || args.title || safeName),
+                  subtitle: 'PDF · Oasis',
+                  ...(caption ? { summary: caption } : {}),
+                  data: {
+                    path: absPath,
+                    fileName: safeName,
+                    mimeType: 'application/pdf',
+                    sizeBytes: pdfBuf.length,
+                    engine: 'oasis',
+                    ...(typeof res.output.url === 'string' ? { url: res.output.url } : {}),
+                    ...(caption ? { caption } : {}),
+                  },
+                },
+              }
+            : {}),
         };
       }
       // oasis_render_png

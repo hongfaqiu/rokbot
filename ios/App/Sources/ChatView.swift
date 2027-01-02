@@ -8912,7 +8912,7 @@ private struct TranscriptRowContentView: View {
     @ViewBuilder
     private func canvasPreviewSection(for text: String) -> some View {
         if !entry.isStreaming {
-            RichCardRouter(text: text, raw: entry.raw, palette: p)
+            RichCardRouter(text: text, raw: entry.raw, palette: p, http: http, agentId: vm.agentId)
             let canvasRefs = CanvasLinkExtractor.extractRefs(from: text, raw: entry.raw)
             if !canvasRefs.isEmpty {
                 ForEach(canvasRefs) { ref in

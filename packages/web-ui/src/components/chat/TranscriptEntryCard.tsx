@@ -2410,6 +2410,8 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           subtitle={rawCard.subtitle}
           summary={rawCard.summary}
           data={rawCard.data ?? rawCard.payload ?? {}}
+          agentId={agentId}
+          cardKey={entry.id || `card-${rawCard.cardType || 'generic'}`}
         />
       </div>
     );

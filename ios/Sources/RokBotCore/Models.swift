@@ -2267,6 +2267,13 @@ public enum RichCardAliasHelper {
         case "x_post": return "x-post"
         case "x-post", "x-account", "x-chat-thread", "x": return trimmed
         case "mcp-app", "mcp_app": return "mcp-app"
+        case "summary", "summary-card", "metrics", "kpi": return "summary"
+        case "comparison", "comparison-card", "compare": return "comparison"
+        case "steps", "steps-card", "timeline", "checklist": return "steps"
+        case "callout", "callout-card", "alert", "note": return "callout"
+        case "bento", "bento-card", "blocks": return "bento"
+        case "html-card", "html", "html_card", "widget-html", "html-widget": return "html-card"
+        case "document-card", "document", "pdf", "pdf-card", "doc-card": return "document-card"
         default: return trimmed
         }
     }

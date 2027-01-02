@@ -4857,9 +4857,20 @@ fun HandoffBannerView(
 @Composable
 fun RichCardBubbleView(
     item: NormalizedChatItem.RichCard,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    agentId: String? = null,
+    gatewayUrl: String? = null,
+    repository: ChatRepository? = null,
+    onOpenDocument: ((path: String, fileName: String, mimeType: String) -> Unit)? = null,
 ) {
-    dev.rokbot.app.ui.chat.cards.RichCardView(item = item, modifier = modifier)
+    dev.rokbot.app.ui.chat.cards.RichCardView(
+        item = item,
+        modifier = modifier,
+        agentId = agentId,
+        gatewayUrl = gatewayUrl,
+        repository = repository,
+        onOpenDocument = onOpenDocument
+    )
 }
 
 @Composable
