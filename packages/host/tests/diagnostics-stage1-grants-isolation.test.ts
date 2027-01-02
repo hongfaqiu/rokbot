@@ -107,23 +107,76 @@ async function bootTestHost() {
 }
 
 describe('diagnostics stage 1: per-bot/user/scenario isolation, grants, presets, expiry, revocation & audit', () => {
-  it('denies diagnostic tools by default, exposes only scoped tools when granted, and hides/blocks immediately on expiry or revocation', async () => {
-    const { server, admin, botA } = await bootTestHost();
+  it('enables usage/perf/cache by default for admin owner 1:1 while denying health and members, and preserves explicit narrow/expired/revoked grant semantics', async () => {
+    const { server, admin, member, botA, botB } = await bootTestHost();
     const tools = server.kernel.tools;
 
     const listNames = () => tools.getToolsForAgent(botA.id, { userId: admin.id }).map((t) => t.name);
+    const list1on1ChatNames = () =>
+      tools
+        .getToolsForAgent(botA.id, {
+          userId: admin.id,
+          conversationAgentId: botA.id,
+          isGroup: false,
+          activeScenario: 'chat',
+        })
+        .map((t) => t.name);
+    // Missing/unverified 1:1 chat context MUST fail closed even for admin owner
     expect(listNames()).not.toContain('DiagnoseUsage');
     expect(listNames()).not.toContain('DiagnoseLatencyAndCache');
-    expect(listNames()).not.toContain('DiagnoseSystemHealth');
+    expect(
+      (await tools.execute(botA.id, admin.id, 'DiagnoseUsage', {})).output,
+    ).toMatchObject({ ok: false, code: 'no_grant' });
 
-    // Direct checkAutoReview & execute fail closed without a grant
-    const blockedReview = tools.checkAutoReview(botA.id, admin.id, 'DiagnoseUsage', {});
-    expect(blockedReview.blocked).toBe(true);
-    const execDenied = await tools.execute(botA.id, admin.id, 'DiagnoseUsage', {});
-    expect(execDenied.isError).toBe(true);
-    expect((execDenied.output as Record<string, unknown>).code).toBe('no_grant');
+    // Verified admin owner 1:1 chat gets DiagnoseUsage + DiagnoseLatencyAndCache by default, never DiagnoseSystemHealth
+    expect(list1on1ChatNames()).toContain('DiagnoseUsage');
+    expect(list1on1ChatNames()).toContain('DiagnoseLatencyAndCache');
+    expect(list1on1ChatNames()).not.toContain('DiagnoseSystemHealth');
 
-    // Grant usage_readonly preset with 60s expiry
+    // DiagnoseSystemHealth fails closed under default scopes even in verified 1:1 chat
+    const blockedHealthReview = tools.checkAutoReview(
+      botA.id,
+      admin.id,
+      'DiagnoseSystemHealth',
+      {},
+      undefined,
+      botA.id,
+      { isGroup: false, scenario: 'chat' },
+    );
+    expect(blockedHealthReview.blocked).toBe(true);
+    const execHealthDenied = await tools.execute(
+      botA.id,
+      admin.id,
+      'DiagnoseSystemHealth',
+      {},
+      { conversationAgentId: botA.id, isGroup: false, scenario: 'chat' },
+    );
+    expect(execHealthDenied.isError).toBe(true);
+    expect((execHealthDenied.output as Record<string, unknown>).code).toBe('insufficient_scope');
+
+    // Ordinary member remains denied by default even in their own verified 1:1 chat
+    const memberNames = tools
+      .getToolsForAgent(botB.id, {
+        userId: member.id,
+        conversationAgentId: botB.id,
+        isGroup: false,
+        activeScenario: 'chat',
+      })
+      .map((t) => t.name);
+    expect(memberNames).not.toContain('DiagnoseUsage');
+    expect(memberNames).not.toContain('DiagnoseLatencyAndCache');
+    expect(memberNames).not.toContain('DiagnoseSystemHealth');
+    const memberDenied = await tools.execute(
+      botB.id,
+      member.id,
+      'DiagnoseUsage',
+      {},
+      { conversationAgentId: botB.id, isGroup: false, scenario: 'chat' },
+    );
+    expect(memberDenied.isError).toBe(true);
+    expect((memberDenied.output as Record<string, unknown>).code).toBe('no_grant');
+
+    // Explicit narrower grant (usage_readonly) MUST NOT be widened by admin default
     const t0 = 1_700_000_000_000;
     vi.useFakeTimers();
     vi.setSystemTime(t0);
@@ -142,19 +195,20 @@ describe('diagnostics stage 1: per-bot/user/scenario isolation, grants, presets,
     expect(listNames()).not.toContain('DiagnoseLatencyAndCache');
     expect(listNames()).not.toContain('DiagnoseSystemHealth');
 
-    // Insufficient scope for DiagnoseLatencyAndCache
+    // Insufficient scope for DiagnoseLatencyAndCache (explicit narrow grant is not widened by default)
     const scopeDenied = await tools.execute(botA.id, admin.id, 'DiagnoseLatencyAndCache', {});
     expect(scopeDenied.isError).toBe(true);
     expect((scopeDenied.output as Record<string, unknown>).code).toBe('insufficient_scope');
 
-    // Advance past expiration -> auto-denied at listing and execution
+    // Advance past expiration -> auto-denied at listing and execution (does NOT fall back to default)
     vi.setSystemTime(t0 + 61_000);
     expect(listNames()).not.toContain('DiagnoseUsage');
+    expect(listNames()).not.toContain('DiagnoseLatencyAndCache');
     const expiredExec = await tools.execute(botA.id, admin.id, 'DiagnoseUsage', {});
     expect(expiredExec.isError).toBe(true);
     expect((expiredExec.output as Record<string, unknown>).code).toBe('grant_expired');
 
-    // Re-grant full_readonly, verify active, then revoke immediately
+    // Re-grant full_readonly, verify active, then revoke immediately (does NOT fall back to default)
     const fullGrant = upsertDiagnosticGrant(server.db, {
       agentId: botA.id,
       grantedByUserId: admin.id,
@@ -175,6 +229,7 @@ describe('diagnostics stage 1: per-bot/user/scenario isolation, grants, presets,
     });
     expect(revoked.latest?.status).toBe('revoked');
     expect(listNames()).not.toContain('DiagnoseUsage');
+    expect(listNames()).not.toContain('DiagnoseLatencyAndCache');
     const revExec = await tools.execute(botA.id, admin.id, 'DiagnoseUsage', {});
     expect(revExec.isError).toBe(true);
     expect((revExec.output as Record<string, unknown>).code).toBe('grant_revoked');

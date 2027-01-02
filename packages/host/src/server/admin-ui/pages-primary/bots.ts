@@ -40,13 +40,18 @@ export const ADMIN_UI_PRIMARY_BOTS_JS = `
     var diagEntries = await Promise.all(
       state.bots.map(function (b) {
         return api('/agents/' + encodeURIComponent(b.id) + '/diagnostic-grant')
-          .then(function (r) { return [b.id, r && r.grant ? r.grant : null]; })
-          .catch(function () { return [b.id, null]; });
+          .then(function (r) { return [b.id, r && r.grant ? r.grant : null, r && r.effectivePolicy ? r.effectivePolicy : null]; })
+          .catch(function () { return [b.id, null, null]; });
       })
     );
     var diagMap = {};
-    diagEntries.forEach(function (pair) { diagMap[pair[0]] = pair[1]; });
+    var diagEffMap = {};
+    diagEntries.forEach(function (pair) {
+      diagMap[pair[0]] = pair[1];
+      diagEffMap[pair[0]] = pair[2];
+    });
     state.botDiagnosticGrantsById = diagMap;
+    state.botDiagnosticEffectiveById = diagEffMap;
   }
 
   function renderBotsPage() {
@@ -187,35 +192,73 @@ export const ADMIN_UI_PRIMARY_BOTS_JS = `
       );
 
       var botDiagGrant = (state.botDiagnosticGrantsById && state.botDiagnosticGrantsById[selected.id]) || null;
-      var diagStatus = (botDiagGrant && botDiagGrant.status) || 'none';
-      var diagBadge = diagStatus === 'active'
-        ? '<span class="badge badge-success">' + esc(t('已授权', 'Active')) + '</span>'
-        : diagStatus === 'expired'
-          ? '<span class="badge badge-warning">' + esc(t('已过期', 'Expired')) + '</span>'
+      var botDiagEff = (state.botDiagnosticEffectiveById && state.botDiagnosticEffectiveById[selected.id]) || null;
+      var diagSource = (botDiagEff && botDiagEff.source) || (botDiagGrant ? 'explicit' : (selected.isGroup ? 'none' : 'admin_default'));
+      var diagStatus = (botDiagEff && botDiagEff.status) || (botDiagGrant && botDiagGrant.status) || (diagSource === 'admin_default' ? 'active' : 'none');
+      var diagIsDefaultActive = diagSource === 'admin_default' && diagStatus === 'active';
+      var diagBadge = diagIsDefaultActive
+        ? '<span class="badge badge-info">' + esc(t('默认启用 · 管理员本人私聊', 'Default Active · Admin 1:1')) + '</span>'
+        : diagStatus === 'active'
+          ? '<span class="badge badge-success">' + esc(t('已显式授权', 'Explicitly Granted')) + '</span>'
+          : diagStatus === 'expired'
+            ? '<span class="badge badge-warning">' + esc(t('已过期（不回退默认）', 'Expired (No Default Fallback)')) + '</span>'
+            : diagStatus === 'revoked'
+              ? '<span class="badge badge-danger">' + esc(t('已关闭 / 已撤销（覆盖默认）', 'Disabled / Revoked (Overrides Default)')) + '</span>'
+              : (selected.isGroup
+                  ? '<span class="badge">' + esc(t('群聊默认拒绝', 'Denied by Default (Group)')) + '</span>'
+                  : '<span class="badge">' + esc(t('未授权', 'None')) + '</span>');
+      var diagSourceNote = diagIsDefaultActive
+        ? t(
+            '当前来源：系统默认策略（未建授权记录）。仅管理员本人在 1:1 私聊使用该 Bot 时默认开放用量、延迟与缓存只读（usage:read、perf:read、cache:read），不含系统健康与写权限；普通成员、共享访问、群聊、自动化及降权后默认拒绝。',
+            'Source: System Default (no explicit grant record). Read-only usage/latency/cache (usage:read, perf:read, cache:read) is enabled only for the admin owner in 1:1 private chat; members, shared access, groups, automations, and demoted accounts remain denied.'
+          )
+        : diagStatus === 'active'
+          ? t(
+              '当前来源：管理员显式授权（作用域：',
+              'Source: Explicit Admin Grant (scopes: '
+            ) + ((botDiagGrant && Array.isArray(botDiagGrant.scopes) && botDiagGrant.scopes.length) ? botDiagGrant.scopes.join(', ') : 'none') + ')'
           : diagStatus === 'revoked'
-            ? '<span class="badge badge-danger">' + esc(t('已撤销', 'Revoked')) + '</span>'
-            : '<span class="badge">' + esc(t('未授权', 'None')) + '</span>';
-      var diagPresetVal = (botDiagGrant && botDiagGrant.preset) || 'none';
+            ? t(
+                '当前来源：显式关闭 / 撤销记录（即使此前未建授权记录也会持久生效，不会被默认策略覆盖）。',
+                'Source: Explicit Disable / Revocation (persisted permanently; overrides system default).'
+              )
+            : diagStatus === 'expired'
+              ? t(
+                  '当前来源：显式授权已过期（保留显式语义，不会自动回退到默认策略）。',
+                  'Source: Expired Explicit Grant (will not fall back to system default).'
+                )
+              : t(
+                  '当前来源：默认拒绝（群聊或非管理员本人私聊）。',
+                  'Source: Denied by Default (group chat or non-admin/non-owner context).'
+                );
+      var diagPresetVal = botDiagGrant
+        ? (botDiagGrant.preset || 'none')
+        : (diagIsDefaultActive ? '__default__' : 'none');
       var diagScenariosVal = (botDiagGrant && Array.isArray(botDiagGrant.allowedScenarios)) ? botDiagGrant.allowedScenarios.join(',') : '';
       var diagCrossScenario = Boolean(botDiagGrant && botDiagGrant.allowCrossScenario);
-      var diagExpiresTxt = (botDiagGrant && botDiagGrant.expiresAtMs)
-        ? fmtTime(botDiagGrant.expiresAtMs)
-        : t('不过期（需手动撤销）', 'No expiry (manual revoke)');
+      var diagExpiresTxt = diagIsDefaultActive
+        ? t('默认长期有效（可随时一键关闭）', 'Default active (one-click disable anytime)')
+        : (botDiagGrant && botDiagGrant.expiresAtMs)
+          ? fmtTime(botDiagGrant.expiresAtMs)
+          : t('不过期（需手动撤销）', 'No expiry (manual revoke)');
+      var revokeBtnLabel = diagIsDefaultActive ? t('关闭默认权限', 'Disable Default') : t('立即撤销', 'Revoke');
+      var canDisableOrRevoke = diagStatus === 'active';
 
       var botDiagHtml = (
         '<div class="card" style="margin-top:16px" id="botDiagnosticsGrantCard">' +
         '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
         '<div><strong style="font-size:15px">' + esc(selected.name || selected.id) + ' · ' + esc(t('只读自我诊断授权', 'Read-Only Diagnostics Grant')) + '</strong> ' + diagBadge +
-        '<div style="font-size:12px;color:var(--text-secondary)">' + esc(t('细粒度按 Bot / 用户 / 场景隔离，禁止跨用户与底层原始数据访问，所有调用记录安全审计', 'Isolated by Bot, user & scenario; no raw data access; all invocations audited')) + '</div></div>' +
+        '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px">' + esc(diagSourceNote) + '</div></div>' +
         '<div class="row" style="gap:8px">' +
         '<button type="button" class="btn btn-sm" id="saveBotDiagGrantBtn" data-diag-grant-agent="' + esc(selected.id) + '">' + esc(t('应用授权', 'Apply Grant')) + '</button>' +
-        '<button type="button" class="btn btn-danger btn-sm" id="revokeBotDiagGrantBtn" data-diag-revoke-agent="' + esc(selected.id) + '">' + esc(t('立即撤销', 'Revoke')) + '</button>' +
+        '<button type="button" class="btn btn-danger btn-sm" id="revokeBotDiagGrantBtn" data-diag-revoke-agent="' + esc(selected.id) + '"' + (canDisableOrRevoke ? '' : ' disabled') + '>' + esc(revokeBtnLabel) + '</button>' +
         '</div>' +
         '</div>' +
         '<div class="grid-3" style="gap:10px">' +
         '<div class="field-group"><label class="field-label">' + esc(t('授权预设', 'Grant Preset')) + '</label>' +
         '<select class="select" id="botDiagPreset">' +
-        '<option value="none"' + (diagPresetVal === 'none' ? ' selected' : '') + '>' + esc(t('未授权 (none)', 'None (none)')) + '</option>' +
+        (diagIsDefaultActive ? '<option value="__default__" selected>' + esc(t('默认：用量 + 延迟与缓存（管理员私聊）', 'Default: Usage + Perf & Cache (Admin 1:1)')) + '</option>' : '') +
+        '<option value="none"' + (diagPresetVal === 'none' ? ' selected' : '') + '>' + esc(t('明确禁用 / 无授权 (none)', 'Explicitly Disabled (none)')) + '</option>' +
         '<option value="usage_readonly"' + (diagPresetVal === 'usage_readonly' ? ' selected' : '') + '>' + esc(t('只读用量 (usage_readonly)', 'Usage Read-Only')) + '</option>' +
         '<option value="perf_readonly"' + (diagPresetVal === 'perf_readonly' ? ' selected' : '') + '>' + esc(t('用量 + 延迟与缓存 (perf_readonly)', 'Usage + Perf & Cache')) + '</option>' +
         '<option value="full_readonly"' + (diagPresetVal === 'full_readonly' ? ' selected' : '') + '>' + esc(t('全量只读自我诊断 (full_readonly)', 'Full Read-Only Diagnostics')) + '</option>' +
@@ -388,6 +431,7 @@ export const ADMIN_UI_PRIMARY_BOTS_JS = `
     if (saveDiagBtn) saveDiagBtn.onclick = async function () {
       var botId = this.getAttribute('data-diag-grant-agent');
       var preset = document.getElementById('botDiagPreset').value;
+      if (preset === '__default__') preset = 'perf_readonly';
       var ttlSec = Number(document.getElementById('botDiagTtlSec').value || '0');
       var rawScenarios = (document.getElementById('botDiagScenarios').value || '').trim();
       var allowedScenarios = rawScenarios
@@ -406,6 +450,8 @@ export const ADMIN_UI_PRIMARY_BOTS_JS = `
         });
         state.botDiagnosticGrantsById = state.botDiagnosticGrantsById || {};
         state.botDiagnosticGrantsById[botId] = r.grant || null;
+        state.botDiagnosticEffectiveById = state.botDiagnosticEffectiveById || {};
+        state.botDiagnosticEffectiveById[botId] = r.effectivePolicy || null;
         toast(t('诊断授权已更新', 'Diagnostic grant updated'), 'success');
         render();
       } catch (e) { toast(e.message, 'danger'); }
@@ -417,11 +463,13 @@ export const ADMIN_UI_PRIMARY_BOTS_JS = `
       try {
         var r = await api('/agents/' + encodeURIComponent(botId) + '/diagnostic-grant/revoke', {
           method: 'POST',
-          body: JSON.stringify({ reason: 'Revoked via Admin UI' })
+          body: JSON.stringify({ reason: 'Disabled/revoked via Admin UI' })
         });
         state.botDiagnosticGrantsById = state.botDiagnosticGrantsById || {};
         state.botDiagnosticGrantsById[botId] = r.grant || null;
-        toast(t('诊断授权已撤销', 'Diagnostic grant revoked'), 'success');
+        state.botDiagnosticEffectiveById = state.botDiagnosticEffectiveById || {};
+        state.botDiagnosticEffectiveById[botId] = r.effectivePolicy || null;
+        toast(t('诊断权限已关闭/撤销', 'Diagnostic access disabled/revoked'), 'success');
         render();
       } catch (e) { toast(e.message, 'danger'); }
     };

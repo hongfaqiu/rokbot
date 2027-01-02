@@ -401,7 +401,9 @@ export function editMessage({ deps, method, args, auth }: RpcCall): unknown {
         { ownerUserId: rec.ownerUserId, agentId },
       );
     }
-    deps.kernel.runFollowUpTurn(agentId, auth.user.id, content);
+    deps.kernel.runFollowUpTurn(agentId, auth.user.id, content, {
+      ...(!rec.isGroup && rec.ownerUserId === auth.user.id ? { trustedChatScenario: 'chat' } : {}),
+    });
   }
   return { ok: true, agentId, entry: updatedEntry, rerun, branchedIds };
 }
@@ -498,6 +500,7 @@ export function regenerateMessage({ deps, method, args, auth }: RpcCall): unknow
   }
   deps.kernel.runFollowUpTurn(agentId, auth.user.id, promptText, {
     regeneratedFromEntryId: regeneratedFromId ?? branchedIds[0],
+    ...(!rec.isGroup && rec.ownerUserId === auth.user.id ? { trustedChatScenario: 'chat' } : {}),
   });
   return { ok: true, accepted: true, agentId, branchedIds };
 }

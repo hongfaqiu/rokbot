@@ -1,3 +1,4 @@
+import { resolveCalendarDayBoundsMs } from '../../util/time-zone.js';
 import {
   authorizeDiagnosticToolCall,
   buildBotIsolatedUsageDiagnostic,
@@ -13,7 +14,7 @@ export async function execDiagnosticsTool(
   runner: ToolRunnerAccess,
   agentId: string,
   userId: string,
-  _convId: string,
+  convId: string,
   toolName: string,
   args: Record<string, unknown>,
   opts?: ToolExecOpts,
@@ -22,12 +23,44 @@ export async function execDiagnosticsTool(
     return null;
   }
 
-  // Server-side permission enforcement: checks active non-expired/non-revoked grant,
-  // cross-bot, cross-user, and cross-scenario isolation, and records security audit.
+  const botPerms = runner.connectors?.getBotToolPermissions(agentId);
+  if (botPerms?.tools[toolName] === 'deny') {
+    runner.db.recordSecurityAudit({
+      eventType: 'diagnostic_tool_denied',
+      actorUserId: (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'unknown',
+      targetId: agentId,
+      outcome: 'denied',
+      detail: {
+        toolName,
+        code: 'tool_denied',
+        policySource: 'explicit',
+      },
+    });
+    return {
+      output: {
+        ok: false,
+        code: 'tool_denied',
+        error: `Tool "${toolName}" is denied for agent "${agentId}"`,
+      },
+      isError: true,
+    };
+  }
+
+  // Server-side permission enforcement: checks active non-expired/non-revoked grant
+  // (or strict admin 1:1 default when no explicit policy exists), cross-bot, cross-user,
+  // cross-scenario, group/automation/shared-access isolation, and records security audit.
   const decision = authorizeDiagnosticToolCall(runner.db, {
     agentId,
     userId,
     toolName,
+    conversationAgentId: opts?.conversationAgentId,
+    role: opts?.role,
+    automationRun: opts?.automationRun,
+    isGroup: opts?.isGroup,
+    isSharedAccess: opts?.isSharedAccess,
+    isProactive: opts?.proactiveTurn,
+    peerDelegation: opts?.peerDelegation,
+    isWorker: opts?.isWorker,
     activeScenario: opts?.scenario ?? null,
     requestedScenario: typeof args.scenario === 'string' ? args.scenario : null,
     requestedAgentId: typeof args.agentId === 'string' ? args.agentId : null,
@@ -53,6 +86,7 @@ export async function execDiagnosticsTool(
       agentId: decision.scopedAgentId,
       userId: decision.scopedUserId,
       allowedScenarios: decision.effectiveScenarios,
+      includeNullScenario: decision.includeNullScenario,
       range,
       timeZone,
     });
@@ -62,6 +96,7 @@ export async function execDiagnosticsTool(
         grant: {
           id: decision.grant.id,
           preset: decision.grant.preset,
+          source: decision.policySource,
           expiresAtMs: decision.grant.expiresAtMs,
         },
       },
@@ -69,28 +104,41 @@ export async function execDiagnosticsTool(
   }
 
   if (toolName === 'DiagnoseLatencyAndCache') {
-    const range = typeof args.range === 'string' ? args.range : '7d';
+    const range = ['today', '7d', '30d', 'all'].includes(typeof args.range === 'string' ? args.range : '')
+      ? String(args.range)
+      : '7d';
     const nowMs = Date.now();
+    const rawTz =
+      (typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : undefined) ||
+      runner.db.getHostSettings(decision.scopedUserId).userTimeZone ||
+      'UTC';
+    const dayBounds = range === 'today' ? resolveCalendarDayBoundsMs(nowMs, rawTz) : null;
     const sinceMs =
-      range === 'today'
-        ? nowMs - 24 * 3600_000
+      dayBounds
+        ? dayBounds.startMs
         : range === '30d'
           ? nowMs - 30 * 86_400_000
           : range === 'all'
             ? undefined
             : nowMs - 7 * 86_400_000;
+    const untilMs = dayBounds ? dayBounds.endExclusiveMs - 1 : undefined;
     const limitRaw = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 25;
     const limit = Math.max(1, Math.min(50, limitRaw));
     const report = queryTurnDiagnostics(runner.db, {
       agentId: decision.scopedAgentId,
       userId: decision.scopedUserId,
       allowedScenarios: decision.effectiveScenarios,
+      includeNullScenario: decision.includeNullScenario,
       sinceMs,
+      untilMs,
       limit,
     });
     return {
       output: {
         ...report,
+        timeZone: dayBounds ? dayBounds.timeZone : rawTz,
+        range,
+        ...(dayBounds ? { today: dayBounds.dateStr } : {}),
         isolation: {
           botId: decision.scopedAgentId,
           userId: decision.scopedUserId,
@@ -100,6 +148,7 @@ export async function execDiagnosticsTool(
         grant: {
           id: decision.grant.id,
           preset: decision.grant.preset,
+          source: decision.policySource,
           expiresAtMs: decision.grant.expiresAtMs,
         },
       },
@@ -109,9 +158,11 @@ export async function execDiagnosticsTool(
   if (toolName === 'DiagnoseSystemHealth') {
     const range = typeof args.range === 'string' ? args.range : '7d';
     const nowMs = Date.now();
+    const rawTz = runner.db.getHostSettings(decision.scopedUserId).userTimeZone || 'UTC';
+    const dayBounds = range === 'today' ? resolveCalendarDayBoundsMs(nowMs, rawTz) : null;
     const sinceMs =
-      range === 'today'
-        ? nowMs - 24 * 3600_000
+      dayBounds
+        ? dayBounds.startMs
         : range === '30d'
           ? nowMs - 30 * 86_400_000
           : nowMs - 7 * 86_400_000;
@@ -157,6 +208,7 @@ export async function execDiagnosticsTool(
         grant: {
           id: decision.grant.id,
           preset: decision.grant.preset,
+          source: decision.policySource,
           expiresAtMs: decision.grant.expiresAtMs,
         },
         summary: health.summary,

@@ -4363,14 +4363,19 @@ export class RokBotApi {
     scenario?: string;
     model?: string;
     range?: string;
+    timeZone?: string;
     scope?: 'self' | 'all';
     limit?: number;
   }): Promise<Record<string, unknown>> {
     const qs = new URLSearchParams();
+    const tz =
+      params?.timeZone ||
+      (typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : '');
     if (params?.agentId) qs.set('agentId', params.agentId);
     if (params?.scenario) qs.set('scenario', params.scenario);
     if (params?.model) qs.set('model', params.model);
     if (params?.range) qs.set('range', params.range);
+    if (tz) qs.set('timeZone', tz);
     if (params?.scope) qs.set('scope', params.scope);
     if (params?.limit !== undefined) qs.set('limit', String(params.limit));
     const q = qs.toString();

@@ -321,6 +321,7 @@ export async function handleAdminUsersDevicesRoutes(ctx: AdminRouteContext): Pro
         deps.bus.disconnectUser(targetId);
         resolveVoiceGateway(deps)?.disconnectUser(targetId);
         revokeUserMcpTokensAndDisconnect(deps, targetId, true);
+        deps.kernel?.tools?.invalidateToolLookup?.();
       }
       sendJson(res, 200, {
         ok: true,
@@ -651,7 +652,7 @@ export async function handleAdminUsersDevicesRoutes(ctx: AdminRouteContext): Pro
   }
 
   if (sub === '/overview' && method === 'GET') {
-    const tz = url.searchParams.get('timeZone') || 'UTC';
+    const tz = url.searchParams.get('timeZone')?.trim() || deps.db.getHostSettings(auth.user.id).userTimeZone || 'UTC';
     const agents = await deps.db.toAgentSummariesAsync(deps.db.listOwnedAgentRecords(auth.user.id), true);
     const usage = buildUsageOverview(
       deps.db,
@@ -809,7 +810,7 @@ export async function handleAdminUsersDevicesRoutes(ctx: AdminRouteContext): Pro
   }
 
   if (sub === '/usage/report' && method === 'GET') {
-    const tz = url.searchParams.get('timeZone') || 'UTC';
+    const tz = url.searchParams.get('timeZone')?.trim() || deps.db.getHostSettings(auth.user.id).userTimeZone || 'UTC';
     const range = url.searchParams.get('range') || '7d';
     const offsetRaw = Number(url.searchParams.get('offset') ?? '0');
     const limitRaw = Number(url.searchParams.get('limit') ?? '50');

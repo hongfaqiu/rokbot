@@ -17,6 +17,8 @@ interface StepToolContext extends Pick<ToolInteraction, 'speaker' | 'userId' | '
   modelSupportsVision: boolean;
   proactiveTurn?: boolean;
   role?: PromptRole;
+  isGroup?: boolean;
+  isSharedAccess?: boolean;
   scenario?: string;
   automationRun?: AutomationRunContext;
   approvalExpiredFallback?: boolean;
@@ -41,7 +43,17 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
   const { speaker, userId, convId, requestId, author, isHiddenTurn, offeredTools, offeredToolNames, stepSignal } = context;
   const isReadOnly = (tc: ToolCall) => tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId });
   const isTrustedReadOnly = (tc: ToolCall) => tools.isTrustedReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId });
-  const checkAutoReview = (tc: ToolCall) => tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
+  const isGroup = context.isGroup ?? Boolean(speaker.isGroup || speaker.id !== convId);
+  const isSharedAccess = Boolean(context.isSharedAccess);
+  const checkAutoReview = (tc: ToolCall) =>
+    tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId, convId, {
+      role: context.role,
+      automationRun: context.automationRun,
+      isGroup,
+      isSharedAccess,
+      proactiveTurn: Boolean(context.proactiveTurn),
+      scenario: context.scenario,
+    });
   const getMemberAllowAllExclusion = (tc: ToolCall) => tools.getMemberAllowAllExclusion(userId, tc.name);
   const prefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 8, isReadOnly: isTrustedReadOnly });
   let activeModel: { providerId: string; model: string; profileId?: string } | undefined;
@@ -63,9 +75,11 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
       hostApproved: true,
       sessionTools: offeredTools,
       modelSupportsVision: context.modelSupportsVision,
-      proactiveTurn: context.proactiveTurn,
+      proactiveTurn: Boolean(context.proactiveTurn),
       ...(context.role ? { role: context.role } : {}),
       ...(context.scenario ? { scenario: context.scenario } : {}),
+      isGroup,
+      isSharedAccess,
       automationRun: context.automationRun,
       approvalExpiredFallback: context.approvalExpiredFallback,
       ...(activeModel ? { activeModel } : {}),

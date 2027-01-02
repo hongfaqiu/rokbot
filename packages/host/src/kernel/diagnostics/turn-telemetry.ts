@@ -346,6 +346,7 @@ export function queryTurnDiagnostics(
     userId?: string;
     scenario?: string | null;
     allowedScenarios?: readonly string[] | null;
+    includeNullScenario?: boolean;
     model?: string;
     providerId?: string;
     hostVersion?: string;
@@ -418,7 +419,7 @@ export function queryTurnDiagnostics(
     bind.push(params.scenario);
   } else if (Array.isArray(params.allowedScenarios) && params.allowedScenarios.length > 0) {
     const placeholders = params.allowedScenarios.map(() => '?').join(', ');
-    clauses.push(`scenario IN (${placeholders})`);
+    clauses.push(params.includeNullScenario ? `(scenario IN (${placeholders}) OR scenario IS NULL)` : `scenario IN (${placeholders})`);
     bind.push(...params.allowedScenarios);
   }
   if (params.model) {

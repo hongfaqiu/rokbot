@@ -19,6 +19,7 @@ import { getPluginAndConnectorHealth } from '../../../kernel/diagnostics/health-
 import { listDiagnosticReports } from '../../../kernel/diagnostics/reports.js';
 import { badRequest, forbidden, HttpError, notFound, parseCookies, readJson, sendJson } from '../../../util/http.js';
 import { sha256Hex } from '../../../util/ids.js';
+import { resolveCalendarDayBoundsMs } from '../../../util/time-zone.js';
 import {
   getPasswordFailureRecord,
   passwordFailureTracker,
@@ -220,16 +221,18 @@ export async function handleLocalProfileUsageComputersRoutes(ctx: LocalRouteCont
 
   /* ------------------------- 48-49. Usage ------------------------- */
   if (pathname === '/local/usage' && method === 'GET') {
-    const tz = url.searchParams.get('timeZone') || 'UTC';
-    if (!validateTimeZone(tz)) throw badRequest('invalid timeZone');
+    const rawTz = url.searchParams.get('timeZone')?.trim();
+    if (rawTz && !validateTimeZone(rawTz)) throw badRequest('invalid timeZone');
+    const tz = rawTz || deps.db.getHostSettings(auth.user.id).userTimeZone || 'UTC';
     const period = url.searchParams.get('period') || '7d';
     sendJson(res, 200, buildUsageOverview(deps.db, auth.user.id, auth.user.role, tz, period));
     return true;
   }
 
   if (pathname === '/local/usage/report' && method === 'GET') {
-    const tz = url.searchParams.get('timeZone') || 'UTC';
-    if (!validateTimeZone(tz)) throw badRequest('invalid timeZone');
+    const rawTz = url.searchParams.get('timeZone')?.trim();
+    if (rawTz && !validateTimeZone(rawTz)) throw badRequest('invalid timeZone');
+    const tz = rawTz || deps.db.getHostSettings(auth.user.id).userTimeZone || 'UTC';
     const range = url.searchParams.get('range') || '7d';
     const from = url.searchParams.get('from') ?? undefined;
     const to = url.searchParams.get('to') ?? undefined;
@@ -330,16 +333,21 @@ export async function handleLocalProfileUsageComputersRoutes(ctx: LocalRouteCont
     }
     const scenario = url.searchParams.get('scenario')?.trim() || undefined;
     const model = url.searchParams.get('model')?.trim() || undefined;
+    const rawTz = url.searchParams.get('timeZone')?.trim();
+    if (rawTz && !validateTimeZone(rawTz)) throw badRequest('invalid timeZone');
+    const tz = rawTz || deps.db.getHostSettings(auth.user.id).userTimeZone || 'UTC';
     const range = url.searchParams.get('range') || '7d';
     const nowMs = Date.now();
+    const dayBounds = range === 'today' ? resolveCalendarDayBoundsMs(nowMs, tz) : null;
     const sinceMs =
-      range === 'today'
-        ? nowMs - 24 * 3600_000
+      dayBounds
+        ? dayBounds.startMs
         : range === '30d'
           ? nowMs - 30 * 86_400_000
           : range === 'all'
             ? undefined
             : nowMs - 7 * 86_400_000;
+    const untilMs = dayBounds ? dayBounds.endExclusiveMs - 1 : undefined;
     const limitRaw = Number(url.searchParams.get('limit') ?? '50');
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 50;
     const scopeAll = auth.user.role === 'admin' && url.searchParams.get('scope') === 'all';
@@ -349,9 +357,15 @@ export async function handleLocalProfileUsageComputersRoutes(ctx: LocalRouteCont
       scenario,
       model,
       sinceMs,
+      untilMs,
       limit,
     });
-    sendJson(res, 200, result);
+    sendJson(res, 200, {
+      ...result,
+      timeZone: dayBounds ? dayBounds.timeZone : tz,
+      range,
+      ...(dayBounds ? { today: dayBounds.dateStr } : {}),
+    });
     return true;
   }
 

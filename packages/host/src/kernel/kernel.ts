@@ -740,6 +740,7 @@ export class AgentKernel {
       groupSpeakerIds?: string[];
       role?: PromptRole;
       scenario?: ScenarioKey;
+      trustedChatScenario?: 'chat';
       automationRun?: AutomationRunContext;
       approvalExpiredFallback?: boolean;
     } = {},

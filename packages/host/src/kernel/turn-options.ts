@@ -16,6 +16,8 @@ export interface TurnOptions {
   contextNotice?: boolean;
   backgroundJobId?: string;
   role?: PromptRole;
+  /** Server-verified 1:1 user chat ingress scenario; never populated from automation, proactive, hidden, or peer-delegated turns. */
+  trustedChatScenario?: 'chat';
   isOnboarding?: boolean;
   /** Marks unsolicited background/proactive wakes that must enforce opt-in CallUser settings. */
   proactiveTurn?: boolean;

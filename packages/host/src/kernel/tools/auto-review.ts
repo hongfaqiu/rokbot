@@ -12,6 +12,8 @@ import { uuid } from '../../util/ids.js';
 import { hasSafetyConfirmationRequest, isReadOnlyComputerDriverArgs } from '../computer-tools.js';
 import { READ_ONLY_CONCURRENT_TOOLS } from '../engine/tool-framework.js';
 import { authorizeDiagnosticToolCall, isDiagnosticToolName } from '../diagnostics/grants.js';
+import type { PromptRole } from '../prompt/types.js';
+import type { AutomationRunContext } from '../scheduler/types.js';
 import {
   ALWAYS_ALLOW_TTL_MS,
   BOX_MUTATING_TOOLS,
@@ -164,9 +166,20 @@ function hasGrant(runner: ToolRunnerAccess, agentId: string, sig: string, legacy
   ).get(agentId, sig, legacySig, Date.now());
 }
 
-export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string): ApprovalCheck {
+export interface CheckAutoReviewOpts {
+  role?: PromptRole;
+  automationRun?: AutomationRunContext;
+  isGroup?: boolean;
+  isSharedAccess?: boolean;
+  proactiveTurn?: boolean;
+  peerDelegation?: boolean;
+  isWorker?: boolean;
+  scenario?: string;
+}
+
+export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string, opts?: CheckAutoReviewOpts): ApprovalCheck {
   const isBatch = toolName === 'box_read_files' || toolName === 'box_apply_edits';
-  const batch = checkAction(runner, agentId, userId, toolName, args, requestId, conversationAgentId, isBatch);
+  const batch = checkAction(runner, agentId, userId, toolName, args, requestId, conversationAgentId, isBatch, opts);
   if (batch.blocked || !isBatch) return batch;
   // Check current policy on every item before considering an exact batch grant.
   const reading = toolName === 'box_read_files';
@@ -177,7 +190,7 @@ export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userI
     const entry: Record<string, unknown> = reading ? { path: item } : item;
     if (!entry || typeof entry !== 'object') continue;
     const single = reading ? 'box_read_file' : 'content' in entry ? 'box_write_file' : 'box_edit_file';
-    const check = checkAction(runner, agentId, userId, single, entry, requestId, conversationAgentId, true);
+    const check = checkAction(runner, agentId, userId, single, entry, requestId, conversationAgentId, true, opts);
     if (check.blocked) return { ...check, actionSignature: batch.actionSignature };
     if (check.required) review = { ...check, actionSignature: batch.actionSignature };
   }
@@ -190,7 +203,7 @@ export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userI
   return review;
 }
 
-function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string, inBatch = false): ApprovalCheck {
+function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string, inBatch = false, opts?: CheckAutoReviewOpts): ApprovalCheck {
   const settings = runner.db.getHostSettings(userId);
   const sig = buildActionSignature(toolName, args);
 
@@ -298,6 +311,15 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
       agentId,
       userId,
       toolName,
+      conversationAgentId,
+      role: opts?.role,
+      automationRun: opts?.automationRun,
+      isGroup: opts?.isGroup,
+      isSharedAccess: opts?.isSharedAccess,
+      isProactive: opts?.proactiveTurn,
+      peerDelegation: opts?.peerDelegation,
+      isWorker: opts?.isWorker,
+      activeScenario: opts?.scenario ?? null,
       requestedAgentId: typeof args.agentId === 'string' ? args.agentId : undefined,
       requestedUserId: typeof args.userId === 'string' ? args.userId : undefined,
       requestedScenario: typeof args.scenario === 'string' ? args.scenario : undefined,

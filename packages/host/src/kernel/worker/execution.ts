@@ -45,6 +45,10 @@ export function createWorkerToolStep(
     params.role === 'automation' || params.subagentType === 'automation'
       ? 'automation'
       : params.role;
+  const isGroupWorker = conv.isGroup || speaker.id !== scopeAgentId;
+  const isSharedWorker = conv.ownerUserId !== params.userId || speaker.ownerUserId !== params.userId;
+  const isPeerDelegation = Boolean(params.peerDelegation);
+  const workerScenario = params.scenario ?? 'subagent';
   const toolOptions = {
     conversationAgentId: scopeAgentId,
     requestId: ctx.subagentId,
@@ -54,6 +58,10 @@ export function createWorkerToolStep(
     ...(session.activeWorktree?.worktreePath ? { isolatedWorktree: true } : {}),
     ...(effectiveRole ? { role: effectiveRole } : {}),
     ...(params.automationRun ? { automationRun: params.automationRun } : {}),
+    isGroup: isGroupWorker,
+    isSharedAccess: isSharedWorker,
+    ...(isPeerDelegation ? { peerDelegation: true } : {}),
+    scenario: workerScenario,
     sessionTools: tools, excludedTools, hostApproved: true, signal: ctx.signal,
     modelSupportsVision: context.modelSupportsVision,
   };
@@ -90,7 +98,15 @@ export function createWorkerToolStep(
     const args = speculativeArgs(session, tc, excludedTools);
     if (!args) return;
     if (isToolDeniedByRolePolicy(tc.name, effectiveRole, params.automationRun, args)) return;
-    const review = deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, args);
+    const review = deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, args, ctx.subagentId, scopeAgentId, {
+      role: effectiveRole,
+      automationRun: params.automationRun,
+      isGroup: isGroupWorker,
+      isSharedAccess: isSharedWorker,
+      peerDelegation: isPeerDelegation,
+      isWorker: true,
+      scenario: workerScenario,
+    });
     const allowed = !review.required && !review.blocked && !ctx.signal.aborted;
     prefetcher.maybePrefetch(tc, allowed, () => executeApproved(tc, args));
   }
@@ -104,7 +120,15 @@ export function createWorkerToolStep(
     ) {
       return false;
     }
-    const review = deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, args);
+    const review = deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, args, ctx.subagentId, scopeAgentId, {
+      role: effectiveRole,
+      automationRun: params.automationRun,
+      isGroup: isGroupWorker,
+      isSharedAccess: isSharedWorker,
+      peerDelegation: isPeerDelegation,
+      isWorker: true,
+      scenario: workerScenario,
+    });
     return !review.required && !review.blocked;
   }
 
