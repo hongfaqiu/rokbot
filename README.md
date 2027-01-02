@@ -213,8 +213,11 @@ npx rokbot init --mode docker --box-mode local --start   # Full Container Box vi
 ### Option 2: Docker Compose (Host + Box)
 
 ```bash
-# Prebuilt multi-arch images from GHCR (fastest, recommended)
+# Prebuilt multi-arch images from GHCR (default, recommended)
 cd box && docker compose pull && docker compose up -d
+
+# Or switch to Docker Hub public mirror images
+cd box && docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml pull && docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml up -d
 
 # Or build Host & Box locally from source (no manual pnpm build required)
 cd box && docker compose up -d --build

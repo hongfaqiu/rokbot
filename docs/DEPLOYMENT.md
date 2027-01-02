@@ -27,21 +27,32 @@ RokBot 将控制面（`@rokbot/host`）与执行面（`box`）解耦，支持 **
 npx rokbot
 
 # 或按模式一键初始化并启动：
-npx rokbot init --mode docker --box-mode local --start   # 1) 容器 Box（默认推荐）
-npx rokbot init --mode native --box-mode host --start    # 2) 宿主机模式（免 Docker）
-npx rokbot init --mode native --box-mode none --start    # 3) No-Box 模式（超轻量）
+npx rokbot init --mode docker --box-mode local --start                         # 1) 容器 Box（默认 GHCR 镜像）
+npx rokbot init --mode docker --image-registry dockerhub --box-mode local --start # 1b) 容器 Box（切换 Docker Hub 镜像）
+npx rokbot init --mode native --box-mode host --start                          # 2) 宿主机模式（免 Docker）
+npx rokbot init --mode native --box-mode none --start                          # 3) No-Box 模式（超轻量）
 ```
 
 ### B. 容器 Box 模式（Docker Compose）
 
-`box/docker-compose.yml` 提供开箱即用的 `host` + `box` 组合：
+`box/docker-compose.yml` 提供开箱即用的 `host` + `box` 组合，默认拉取 GHCR 镜像，同时也支持切换为 Docker Hub 公开镜像（`hongfaqiu/rokbot-host` / `hongfaqiu/rokbot-box`）：
 
 ```bash
-# 方式 1：直接拉取 GHCR 预构建多架构镜像（最快，推荐）
+# 方式 1：直接拉取 GHCR 预构建多架构镜像（默认，推荐）
 cd box
 docker compose pull && docker compose up -d
 
-# 方式 2：直接从当前源码本地构建（packages/host/Dockerfile 会在缺少 dist/ 时自动通过 pnpm 构建）
+# 方式 2：切换为 Docker Hub 公开镜像（通过 Compose 覆盖文件）
+cd box
+docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml pull
+docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml up -d
+
+# 方式 3：或直接写入 box/.env 覆盖镜像源（保留普通 docker compose up -d 用法）
+#   ROKBOT_HOST_IMAGE=hongfaqiu/rokbot-host:latest
+#   ROKBOT_BOX_IMAGE=hongfaqiu/rokbot-box:latest
+#   ROKBOT_BOX_UPSTREAM_IMAGE=hongfaqiu/rokbot-box:latest
+
+# 方式 4：直接从当前源码本地构建（packages/host/Dockerfile 会在缺少 dist/ 时自动通过 pnpm 构建）
 cd box
 docker compose up -d --build
 ```

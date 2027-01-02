@@ -212,8 +212,11 @@ npx rokbot init --mode docker --box-mode local --start   # Docker 全功能容�
 ### 方式二：Docker Compose 一键部署（Host + Box）
 
 ```bash
-# 使用 GHCR 预构建多架构镜像（最快，推荐）
+# 使用 GHCR 预构建多架构镜像（默认，推荐）
 cd box && docker compose pull && docker compose up -d
+
+# 或切换为 Docker Hub 公开镜像
+cd box && docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml pull && docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml up -d
 
 # 或直接从当前源码本地构建（无需预先手动执行 pnpm build）
 cd box && docker compose up -d --build

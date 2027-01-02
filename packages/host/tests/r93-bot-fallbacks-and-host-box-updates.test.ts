@@ -315,6 +315,20 @@ describe('r93: per-bot multi-fallbacks, host self-update, and box image updater'
       tag: 'latest',
       isLocalOnly: false,
     });
+    expect(parseImageRef('hongfaqiu/rokbot-box:latest')).toMatchObject({
+      registry: 'https://registry-1.docker.io',
+      registryHost: 'registry-1.docker.io',
+      repository: 'hongfaqiu/rokbot-box',
+      tag: 'latest',
+      isLocalOnly: false,
+    });
+    expect(parseImageRef('docker.io/hongfaqiu/rokbot-box:latest')).toMatchObject({
+      registry: 'https://registry-1.docker.io',
+      registryHost: 'docker.io',
+      repository: 'hongfaqiu/rokbot-box',
+      tag: 'latest',
+      isLocalOnly: false,
+    });
     expect(parseImageRef('rokbot/box:local').isLocalOnly).toBe(true);
 
     const newDigest = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';

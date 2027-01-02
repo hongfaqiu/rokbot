@@ -1,0 +1,14 @@
+# Optional Docker Hub mirror override for box/docker-compose.yml.
+# Keeps GHCR as the default when running `docker compose` without this file.
+#
+# Switch to Docker Hub public images:
+#   cd box
+#   docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.dockerhub.yml up -d
+services:
+  box:
+    image: ${ROKBOT_BOX_IMAGE:-hongfaqiu/rokbot-box:latest}
+  host:
+    image: ${ROKBOT_HOST_IMAGE:-hongfaqiu/rokbot-host:latest}
+    environment:
+      ROKBOT_BOX_UPSTREAM_IMAGE: ${ROKBOT_BOX_UPSTREAM_IMAGE:-hongfaqiu/rokbot-box:latest}

@@ -491,3 +491,52 @@ rl.once('line', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('renderDockerCompose and rokbot init support --image-registry dockerhub while preserving GHCR default', async () => {
+  const hubCompose = renderDockerCompose({ port: 18990, imageRegistry: 'dockerhub' });
+  assert.match(hubCompose, /image:\s*hongfaqiu\/rokbot-box:latest/);
+  assert.match(hubCompose, /image:\s*hongfaqiu\/rokbot-host:latest/);
+  assert.match(hubCompose, /ROKBOT_BOX_UPSTREAM_IMAGE:\s*hongfaqiu\/rokbot-box:latest/);
+
+  const overrideCompose = renderDockerCompose({
+    port: 18990,
+    imageRegistry: 'dockerhub',
+    hostImage: 'ghcr.io/custom/rokbot-host:v1',
+  });
+  assert.match(overrideCompose, /image:\s*ghcr\.io\/custom\/rokbot-host:v1/);
+  assert.match(overrideCompose, /image:\s*hongfaqiu\/rokbot-box:latest/);
+
+  assert.throws(() => renderDockerCompose({ imageRegistry: 'invalid-reg' }), /不支持的镜像源/);
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-reg-'));
+  const origOut = process.stdout.write.bind(process.stdout);
+  let buf = '';
+  process.stdout.write = (chunk) => {
+    buf += String(chunk);
+    return true;
+  };
+  try {
+    assert.equal(
+      await main(['init', '--dry-run', '--yes', '--mode', 'docker', '--image-registry', 'dockerhub', '--home', tmpHome]),
+      0,
+    );
+    const dryPlan = JSON.parse(buf);
+    assert.equal(dryPlan.imageRegistry, 'dockerhub');
+    assert.equal(dryPlan.hostImage, 'hongfaqiu/rokbot-host:latest');
+    assert.equal(dryPlan.boxImage, 'hongfaqiu/rokbot-box:latest');
+
+    buf = '';
+    assert.equal(
+      await main(['init', '--yes', '--mode', 'docker', '--image-registry', 'dockerhub', '--home', tmpHome]),
+      0,
+    );
+    const writtenCompose = fs.readFileSync(path.join(tmpHome, 'docker-compose.yml'), 'utf8');
+    assert.match(writtenCompose, /image:\s*hongfaqiu\/rokbot-host:latest/);
+    assert.match(writtenCompose, /image:\s*hongfaqiu\/rokbot-box:latest/);
+    const writtenState = JSON.parse(fs.readFileSync(path.join(tmpHome, 'rokbot.json'), 'utf8'));
+    assert.equal(writtenState.imageRegistry, 'dockerhub');
+  } finally {
+    process.stdout.write = origOut;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

@@ -23,6 +23,7 @@ import { renderTerminalQr } from './lib/qr.mjs';
 import {
   DEFAULT_BOX_IMAGE,
   DEFAULT_HOST_IMAGE,
+  DEFAULT_IMAGE_REGISTRY,
   DEFAULT_NATIVE_PORT,
   DEFAULT_TZ,
   discoverLiveOrigin,
@@ -30,6 +31,7 @@ import {
   renderDockerCompose,
   renderNativeEnv,
   resolveContext,
+  resolveDockerImages,
   writeState,
 } from './lib/state.mjs';
 import {
@@ -177,8 +179,9 @@ export const INIT_HELP = `用法：rokbot init [选项]
   --public-url <URL>              对外访问地址
   --tz <时区>                     时区（默认 ${DEFAULT_TZ}）
   --download-host                 native 模式下自动下载 Host 独立包
-  --host-image <镜像>             docker 模式 Host 镜像
-  --box-image <镜像>              docker 模式 Box 镜像
+  --image-registry <ghcr|dockerhub>  docker 模式镜像源（默认 ghcr，可选 dockerhub）
+  --host-image <镜像>             docker 模式 Host 镜像（覆盖 --image-registry 默认值）
+  --box-image <镜像>              docker 模式 Box 镜像（覆盖 --image-registry 默认值）
   --no-docker-sock                docker 模式不挂载 docker.sock
   --tailcat-public <目录>         挂载外部 Tailcat public 目录
   --start                         初始化完成后立即启动服务
@@ -432,6 +435,7 @@ async function cmdInit(argv) {
     'public-url': { type: 'string' },
     tz: { type: 'string' },
     'download-host': { type: 'boolean' },
+    'image-registry': { type: 'string' },
     'host-image': { type: 'string' },
     'box-image': { type: 'string' },
     'no-docker-sock': { type: 'boolean' },
@@ -443,6 +447,16 @@ async function cmdInit(argv) {
   const ctx = resolveContext({ homeFlag: values.home, urlFlag: values.url });
   const mode = (values.mode || 'native').toLowerCase();
   if (!['native', 'docker', 'source'].includes(mode)) fail(`不支持的 --mode: ${mode}`, 2);
+  let resolvedImages;
+  try {
+    resolvedImages = resolveDockerImages({
+      imageRegistry: values['image-registry'] || DEFAULT_IMAGE_REGISTRY,
+      hostImage: values['host-image'],
+      boxImage: values['box-image'],
+    });
+  } catch (e) {
+    fail(e instanceof Error ? e.message : String(e), 2);
+  }
   const port = parsePort(values.port, '--port') || DEFAULT_NATIVE_PORT;
   const listen = values.listen || (mode === 'docker' ? '0.0.0.0' : '127.0.0.1');
   const boxMode = values['box-mode'] || (mode === 'docker' ? 'local' : 'host');
@@ -462,6 +476,13 @@ async function cmdInit(argv) {
           boxMode,
           tz,
           downloadHost: Boolean(values['download-host']),
+          ...(mode === 'docker'
+            ? {
+                imageRegistry: resolvedImages.imageRegistry,
+                hostImage: resolvedImages.hostImage,
+                boxImage: resolvedImages.boxImage,
+              }
+            : {}),
         },
         null,
         2,
@@ -517,8 +538,9 @@ async function cmdInit(argv) {
       port,
       publicUrl,
       tz,
-      hostImage: values['host-image'] || DEFAULT_HOST_IMAGE,
-      boxImage: values['box-image'] || DEFAULT_BOX_IMAGE,
+      imageRegistry: resolvedImages.imageRegistry,
+      hostImage: resolvedImages.hostImage || DEFAULT_HOST_IMAGE,
+      boxImage: resolvedImages.boxImage || DEFAULT_BOX_IMAGE,
       withDockerSock: !values['no-docker-sock'],
       tailcatPublicDir: values['tailcat-public'] || '',
     });
@@ -526,8 +548,8 @@ async function cmdInit(argv) {
     if (!fs.existsSync(envFilePath(ctx.home))) {
       writePrivateFile(envFilePath(ctx.home), `BOXD_TOKEN=${crypto.randomBytes(24).toString('hex')}\n`);
     }
-    writeState(ctx.home, { mode: 'docker', port, publicUrl });
-    out(`[init] 已生成 Docker Compose 配置：${path.join(ctx.home, 'docker-compose.yml')}`);
+    writeState(ctx.home, { mode: 'docker', port, publicUrl, imageRegistry: resolvedImages.imageRegistry });
+    out(`[init] 已生成 Docker Compose 配置（镜像源: ${resolvedImages.imageRegistry}）：${path.join(ctx.home, 'docker-compose.yml')}`);
     if (values.start) {
       const res = dockerComposeUp(ctx.home);
       if (res.status !== 0) fail(res.stderr || res.stdout || 'docker compose up 失败');

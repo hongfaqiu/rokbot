@@ -647,12 +647,21 @@ export async function runTui({ homeFlag, urlFlag, signalTarget = process } = {})
       }
       if (actionId === 'init-docker') {
         const port = (await openModal({ kind: 'input', title: 'Docker Compose 生成', prompt: '映射端口：', value: String(DEFAULT_NATIVE_PORT) })) || String(DEFAULT_NATIVE_PORT);
+        const imageRegistry = await openModal({
+          kind: 'select',
+          title: '选择 Docker 镜像源',
+          options: [
+            { value: 'ghcr', label: 'ghcr（GitHub Container Registry，默认）' },
+            { value: 'dockerhub', label: 'dockerhub（Docker Hub 公开镜像）' },
+          ],
+        });
+        if (!imageRegistry) return;
         const tcDir = defaultTailcatDir();
-        const compose = renderDockerCompose({ port: Number(port), tailcatPublicDir: path.join(tcDir, 'public') });
+        const compose = renderDockerCompose({ port: Number(port), imageRegistry, tailcatPublicDir: path.join(tcDir, 'public') });
         writePrivateFile(path.join(state.ctx.home, 'docker-compose.yml'), compose);
         writePrivateFile(envFilePath(state.ctx.home), `BOXD_TOKEN=${crypto.randomBytes(24).toString('hex')}\n`);
-        state.ctx.state = writeState(state.ctx.home, { mode: 'docker', port: Number(port) });
-        setToast(`已生成 ${path.join(state.ctx.home, 'docker-compose.yml')}`, 'ok');
+        state.ctx.state = writeState(state.ctx.home, { mode: 'docker', port: Number(port), imageRegistry });
+        setToast(`已生成 ${path.join(state.ctx.home, 'docker-compose.yml')} (${imageRegistry})`, 'ok');
         return;
       }
       if (actionId === 'admin-setup') {
@@ -1048,7 +1057,7 @@ export async function runTui({ homeFlag, urlFlag, signalTarget = process } = {})
         return;
       }
       if (actionId === 'box-set-image') {
-        const img = await openModal({ kind: 'input', title: '上游 Box 镜像', prompt: '输入镜像引用（如 ghcr.io/owner/rokbot-box:latest）：', value: state.data.updates?.box?.configuredImage || '' });
+        const img = await openModal({ kind: 'input', title: '上游 Box 镜像', prompt: '输入镜像引用（如 ghcr.io/hongfaqiu/rokbot-box:latest 或 hongfaqiu/rokbot-box:latest）：', value: state.data.updates?.box?.configuredImage || '' });
         if (img === null) return;
         await client.saveBoxUpdaterConfig({ upstreamImage: img });
         await refreshAll(true);

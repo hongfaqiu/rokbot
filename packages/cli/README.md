@@ -23,7 +23,7 @@ rokbot ui           # Explicitly open TUI (supports --url http://127.0.0.1:18990
 ## Common Commands
 
 ```bash
-rokbot init [--mode native|docker|source] [--port 18990] [--yes] [--start]
+rokbot init [--mode native|docker|source] [--image-registry ghcr|dockerhub] [--port 18990] [--yes] [--start]
 rokbot up | down | restart | status [--json] | logs [host|tailcat] [-f]
 rokbot version [--offline] [--json]
 rokbot admin [status|setup|reset|setup-token] [--help]
