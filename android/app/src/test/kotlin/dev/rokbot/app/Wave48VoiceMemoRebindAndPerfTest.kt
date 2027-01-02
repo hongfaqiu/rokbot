@@ -35,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.io.File
 import java.lang.reflect.Proxy
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -907,5 +908,217 @@ class Wave48VoiceMemoRebindAndPerfTest {
         )
         assertEquals(newTailMemo.memoKey, AudioBubbleCoordinator.activeMemoKey.value)
         assertEquals(newTailMemo.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `ChatScreen playlist sync guards chatState agentId to prevent cross-session pollution`() {
+        val chatScreenFile = listOf(
+            File("src/main/kotlin/dev/rokbot/app/ui/chat/ChatScreen.kt"),
+            File("app/src/main/kotlin/dev/rokbot/app/ui/chat/ChatScreen.kt")
+        ).first { it.exists() }
+        val chatScreenSrc = chatScreenFile.readText()
+        val playlistBlockStart = chatScreenSrc.indexOf("VoiceMemoPlaybackEngine.updatePlaylistSources(")
+        assertTrue(playlistBlockStart > 0)
+        val guardWindow = chatScreenSrc.substring(
+            (playlistBlockStart - 500).coerceAtLeast(0),
+            playlistBlockStart
+        )
+        assertTrue(
+            "ChatScreen voice-memo playlist sync must guard chatState.agentId == agentId",
+            guardWindow.contains("chatState.agentId == agentId") || guardWindow.contains("chatState.agentId != agentId")
+        )
+    }
+
+    @Test
+    fun `pre-seed stale chatHighWaterSeq does not poison settled window or block new ready voice memos`() {
+        fun readySource(agentId: String, entryId: String, seq: Long): VoiceMemoSource {
+            val ref = AttachmentRef(
+                kind = "audio",
+                path = "/media/$agentId/$entryId.mp3",
+                fileName = "$entryId.mp3",
+                transcript = "Transcript $entryId",
+                durationMs = 3000L,
+                audioStatus = "ready"
+            )
+            val key = buildVoiceMemoKey(agentId, ref, ref.transcript, 3000L, entryId = entryId)
+            return VoiceMemoSource(
+                memoKey = key,
+                agentId = agentId,
+                entryId = entryId,
+                ref = ref,
+                isUser = false,
+                transcript = ref.transcript,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository,
+                entrySeq = seq
+            )
+        }
+
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val staleBotASource = readySource("bot-b", "a5000", seq = 5000L)
+        val botBInitial = readySource("bot-b", "b20", seq = 20L)
+        val botBNewArrival = readySource("bot-b", "b21", seq = 21L)
+
+        // Unsettled frame passes stale seq=5000L
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-b",
+            sources = listOf(staleBotASource),
+            allowAutoPlayNewArrivals = false,
+            chatHighWaterSeq = 5000L
+        )
+        // Settled window for bot-b has seq=20L
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-b",
+            sources = listOf(botBInitial),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 20L
+        )
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // Genuinely new arrival at seq=21L in bot-b MUST auto-play
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-b",
+            sources = listOf(botBInitial, botBNewArrival),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 21L
+        )
+        assertEquals(botBNewArrival.memoKey, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(botBNewArrival.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `coordinator onPlaybackEnded does not bleed across agents when playlistAgentId already switched`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val botAKey = "bot-a:a1:/media/bot-a/a1.mp3"
+        val botBKey = "bot-b:b1:/media/bot-b/b1.mp3"
+        var botBStarted = false
+        AudioBubbleCoordinator.register(botAKey, onStart = {}, onPause = {})
+        AudioBubbleCoordinator.register(botBKey, onStart = { botBStarted = true }, onPause = {})
+        AudioBubbleCoordinator.updatePlaylistOrder("bot-b", listOf(botBKey to "b1"))
+        AudioBubbleCoordinator.activate(botAKey)
+
+        assertFalse(AudioBubbleCoordinator.onPlaybackEnded(botAKey))
+        assertFalse(botBStarted)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+    }
+
+    @Test
+    fun `disabling autoAdvance suppresses arrivals while disabled and re-enabling does not replay or catch-up play`() {
+        fun readySource(entryId: String, seq: Long): VoiceMemoSource {
+            val ref = AttachmentRef(
+                kind = "audio",
+                path = "/media/$entryId.mp3",
+                fileName = "$entryId.mp3",
+                transcript = "Transcript $entryId",
+                durationMs = 3000L,
+                audioStatus = "ready"
+            )
+            val key = buildVoiceMemoKey("bot-1", ref, ref.transcript, 3000L, entryId = entryId)
+            return VoiceMemoSource(
+                memoKey = key,
+                agentId = "bot-1",
+                entryId = entryId,
+                ref = ref,
+                isUser = false,
+                transcript = ref.transcript,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository,
+                entrySeq = seq
+            )
+        }
+
+        fun synthSource(entryId: String, seq: Long): VoiceMemoSource {
+            val ref = AttachmentRef(
+                kind = "audio",
+                fileName = "voice-$entryId.mp3",
+                transcript = "Synth $entryId",
+                durationMs = 3000L,
+                audioStatus = "synthesizing"
+            )
+            val key = buildVoiceMemoKey("bot-1", ref, ref.transcript, 3000L, entryId = entryId)
+            return VoiceMemoSource(
+                memoKey = key,
+                agentId = "bot-1",
+                entryId = entryId,
+                ref = ref,
+                isUser = false,
+                transcript = ref.transcript,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository,
+                entrySeq = seq
+            )
+        }
+
+        Storage.setStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0")
+        try {
+            AudioBubbleCoordinator.resetForTest()
+            VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+            AudioBubbleCoordinator.setAutoAdvanceEnabled(true, context)
+
+            val m1 = readySource("e1", seq = 1L)
+            val m2Synth = synthSource("e2", seq = 2L)
+            val m2Ready = readySource("e2", seq = 2L)
+            val m3Direct = readySource("e3", seq = 3L)
+            val m4AfterReenable = readySource("e4", seq = 4L)
+
+            // Seed with m1 and m2Synth while auto-advance is enabled
+            VoiceMemoPlaybackEngine.updatePlaylistSources(
+                context = context,
+                agentId = "bot-1",
+                sources = listOf(m1, m2Synth),
+                allowAutoPlayNewArrivals = true,
+                chatHighWaterSeq = 2L
+            )
+            AudioBubbleCoordinator.updatePlaylistOrder(
+                agentId = "bot-1",
+                orderedMemos = listOf(m1.memoKey to "e1", m2Synth.memoKey to "e2")
+            )
+
+            // User disables auto-advance (e.g. while idle or after m1 finished)
+            assertFalse(AudioBubbleCoordinator.toggleAutoAdvance(context))
+            assertEquals("0", Storage.getStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "1"))
+
+            // While disabled: m2 finishes synthesizing and m3 arrives direct-ready -> neither plays
+            VoiceMemoPlaybackEngine.updatePlaylistSources(
+                context = context,
+                agentId = "bot-1",
+                sources = listOf(m1, m2Ready, m3Direct),
+                allowAutoPlayNewArrivals = true,
+                chatHighWaterSeq = 3L
+            )
+            assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+            assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+
+            // Re-enable auto-advance -> must NOT replay m1 or catch-up play m2/m3
+            assertTrue(AudioBubbleCoordinator.toggleAutoAdvance(context))
+            assertEquals("1", Storage.getStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0"))
+            assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+            assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+
+            // Subsequent new arrival m4 after re-enabling MUST auto-play
+            VoiceMemoPlaybackEngine.updatePlaylistSources(
+                context = context,
+                agentId = "bot-1",
+                sources = listOf(m1, m2Ready, m3Direct, m4AfterReenable),
+                allowAutoPlayNewArrivals = true,
+                chatHighWaterSeq = 4L
+            )
+            assertEquals(m4AfterReenable.memoKey, AudioBubbleCoordinator.activeMemoKey.value)
+            assertEquals(m4AfterReenable.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+        } finally {
+            Storage.setStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0")
+        }
     }
 }

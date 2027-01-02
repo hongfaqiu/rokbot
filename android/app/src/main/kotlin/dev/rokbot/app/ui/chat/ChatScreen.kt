@@ -4356,8 +4356,9 @@ fun ChatScreen(
 
     // Register chronological voice-memo order with AudioBubbleCoordinator so auto-advance
     // always moves forward to the next voice memo regardless of LazyColumn composition order.
-    val voiceMemoPlaylistSignature = remember(chatState.normalizedItems) {
-        extractVoiceMemoPlaylistSignature(chatState.normalizedItems)
+    val activeChatNormalizedItems = if (chatState.agentId == agentId) chatState.normalizedItems else emptyList()
+    val voiceMemoPlaylistSignature = remember(activeChatNormalizedItems) {
+        extractVoiceMemoPlaylistSignature(activeChatNormalizedItems)
     }
     val orderedVoiceMemoSources = remember(voiceMemoPlaylistSignature, agentId, isZh, repository) {
         buildOrderedVoiceMemoSources(
@@ -4370,13 +4371,14 @@ fun ChatScreen(
     val orderedVoiceMemos = remember(orderedVoiceMemoSources) {
         orderedVoiceMemoSources.map { it.memoKey to (it.entryId ?: "") }
     }
-    val chatHighWaterSeq = remember(chatState.normalizedItems) {
-        chatState.normalizedItems.maxOfOrNull { item ->
+    val chatHighWaterSeq = remember(activeChatNormalizedItems) {
+        activeChatNormalizedItems.maxOfOrNull { item ->
             if (!item.entryId.startsWith("local-") && item.seq > 0L) item.seq else 0L
         } ?: 0L
     }
     LaunchedEffect(
         agentId,
+        chatState.agentId,
         orderedVoiceMemoSources,
         chatHighWaterSeq,
         isBackSwipePreview,
@@ -4384,7 +4386,7 @@ fun ChatScreen(
         chatState.hasLoadedServerWindow,
         chatState.isLoadingOlder
     ) {
-        if (!isBackSwipePreview) {
+        if (!isBackSwipePreview && chatState.agentId == agentId) {
             AudioBubbleCoordinator.ensureAutoAdvanceLoaded(context)
             VoiceMemoPlaybackEngine.updatePlaylistSources(
                 context = context,
