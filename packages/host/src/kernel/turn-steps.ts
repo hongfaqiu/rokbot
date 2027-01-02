@@ -649,16 +649,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   const tryHandOffToBackground = (): boolean => {
     if (!deps.handOffMainTurnToBackground) return false;
     const yieldRequested = Boolean(steerHandle && deps.turnSteer.isYieldRequested(convId, steerHandle));
-    const elapsedSinceTurnStart = Date.now() - delivery.startedAtMs;
-    const explicitGrace = Number(process.env.ROKBOT_PRE_TOOL_KICKOFF_GRACE_MS);
-    const shouldEmitKickoffBeforeHandoff =
-      !isHiddenTurn &&
-      !turnOpts?.isOnboarding &&
-      turnOpts?.role !== 'automation' &&
-      (yieldRequested ||
-        elapsedSinceTurnStart >= 150 ||
-        (Number.isFinite(explicitGrace) && explicitGrace >= 0 && elapsedSinceTurnStart >= explicitGrace));
-    if (shouldEmitKickoffBeforeHandoff) {
+    if (kickoffGuard.shouldEmitBeforeHandoff(yieldRequested)) {
       kickoffGuard.emitBeforeHandoff(progressPrompt);
     }
     const mainTurnDeliveredSubstantiveReply = delivery.hasSubstantiveNonProgressReply(160);
