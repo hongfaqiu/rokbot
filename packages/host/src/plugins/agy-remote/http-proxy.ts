@@ -12,6 +12,7 @@ import {
 import { invalidateAgyUpstreamCache, resolveAgyTarget } from './discovery.js';
 import { renderAgyOfflineHtml, rewriteAgyHtml, rewriteManifestJson } from './pages.js';
 import { getMachineCookie, getMachineFromReferer, rewriteHeaderUrl, stripTicketFromPath } from './proxy-request.js';
+import { renderPluginAuthRequiredHtml } from '../plugin-auth-page.js';
 import { checkAgyAuth, SESSION_TTL_MS, type AgyRemoteHttpDeps } from './session.js';
 
 export const MAX_AGY_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -120,10 +121,19 @@ export async function handleAgyRemoteHttp(
 
   const authCheck = checkAgyAuth(req, url, auth, deps);
   if (!authCheck.ok) {
-    const wantsHtml = String(req.headers.accept ?? '').includes('text/html');
+    const wantsHtml = wantsAgyHtmlResponse(req);
     if (wantsHtml) {
       res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end('<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:40px;text-align:center"><h2>需要登录 RokBot</h2><p>请从 RokBot 插件市场或快捷入口打开反重力远程。</p></body>');
+      res.end(
+        renderPluginAuthRequiredHtml({
+          pluginId: AGY_REMOTE_PLUGIN_ID,
+          pluginNameZh: '反重力远程',
+          pluginNameEn: 'Antigravity Remote',
+          returnPath: req.url || `${pathname}${url.search}`,
+          hintZh: '请登录 RokBot 重新授权，或从 RokBot 插件市场/快捷入口重新打开反重力远程。',
+          hintEn: 'Sign in to RokBot to re-authorize, or reopen Antigravity Remote from the RokBot app.',
+        }),
+      );
     } else {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ ok: false, error: 'authentication required for agy-remote' }));

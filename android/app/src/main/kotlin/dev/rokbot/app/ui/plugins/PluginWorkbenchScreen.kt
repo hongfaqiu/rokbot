@@ -164,7 +164,8 @@ internal fun buildExternalWorkbenchUrl(
     conversationId: String? = null,
     machineId: String? = null,
     themeParam: String,
-    langParam: String
+    langParam: String,
+    ticket: String? = null
 ): String? {
     val overridePath = resolveExternalWorkbenchOverridePath(
         currentUrl = currentUrl,
@@ -197,7 +198,13 @@ internal fun buildExternalWorkbenchUrl(
         langParam = langParam
     ) ?: return null
     val safeUrl = stripSensitiveExternalQueryParams(built)
-    return if (WebViewDownloadHelper.shouldAttachBearerAuth(safeUrl, baseGatewayUrl)) safeUrl else null
+    if (!WebViewDownloadHelper.shouldAttachBearerAuth(safeUrl, baseGatewayUrl)) return null
+    val cleanTicket = ticket?.trim()?.takeIf { it.isNotEmpty() } ?: return safeUrl
+    val hashIdx = safeUrl.indexOf('#')
+    val basePart = if (hashIdx >= 0) safeUrl.substring(0, hashIdx) else safeUrl
+    val fragment = if (hashIdx >= 0) safeUrl.substring(hashIdx) else ""
+    val sep = if (basePart.contains('?')) '&' else '?'
+    return "$basePart${sep}ticket=${encodeWorkbenchComponent(cleanTicket)}$fragment"
 }
 
 internal fun isAccidentalHostAppRouteForWorkbench(
@@ -794,6 +801,7 @@ fun PluginWorkbenchScreen(
                                                     "coding-workbench" -> explicitWbMachineId.ifBlank { displayWbMachineId }
                                                     else -> initialMachineId.orEmpty()
                                                 }.takeIf { it.isNotBlank() }
+                                                val ticketInfo = repository.api.issuePluginUiTicket(tab.pluginId)
                                                 val safeUrl = buildExternalWorkbenchUrl(
                                                     baseGatewayUrl = base,
                                                     pluginId = tab.pluginId,
@@ -802,7 +810,8 @@ fun PluginWorkbenchScreen(
                                                     conversationId = initialConversationId,
                                                     machineId = activeMid,
                                                     themeParam = themeParam,
-                                                    langParam = langParam
+                                                    langParam = langParam,
+                                                    ticket = ticketInfo?.first
                                                 ) ?: return@launch
                                                 runCatching {
                                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
@@ -986,6 +995,8 @@ fun PluginWorkbenchScreen(
                 Storage.getGatewayUrl(context)
             ) ?: effectiveGateway.takeIf { it.isNotBlank() },
             authToken = Storage.getToken(context)?.takeIf { it.isNotBlank() },
+            pluginId = "agy-remote",
+            onIssueTicket = { pid -> repository.api.issuePluginUiTicket(pid)?.first },
             onDismiss = { portDialog = null }
         )
     }

@@ -33,6 +33,59 @@ export function looksLikeTailcatAddress(value: string): boolean {
   return /^tailcat:\/\/connect\//i.test(input) || /^tc[A-Za-z0-9_-]{30,16384}$/.test(input);
 }
 
+const SENSITIVE_REDIRECT_QUERY_KEYS = new Set([
+  'ticket',
+  'token',
+  'access_token',
+  'refresh_token',
+  'id_token',
+  'auth',
+  'authorization',
+  'bearer',
+  'secret',
+  'password',
+  'api_key',
+  'apikey',
+  'csrf',
+  'prompt',
+  'handoffid',
+  'handoff',
+]);
+
+export function resolveSafePostLoginRedirect(
+  rawNext: string | null | undefined,
+  currentOrigin = 'http://rokbot.invalid',
+): string | null {
+  if (!rawNext || typeof rawNext !== 'string') return null;
+  const trimmed = rawNext.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    /[\r\n\t\0]/.test(trimmed)
+  ) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, currentOrigin);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== currentOrigin) return null;
+  if (parsed.pathname.split('/').some((seg) => seg === '..')) return null;
+  if (!parsed.pathname.startsWith('/plugins/') && !parsed.pathname.startsWith('/plugin-ui/')) {
+    return null;
+  }
+  for (const key of Array.from(parsed.searchParams.keys())) {
+    if (SENSITIVE_REDIRECT_QUERY_KEYS.has(key.toLowerCase())) {
+      parsed.searchParams.delete(key);
+    }
+  }
+  const qs = parsed.searchParams.toString();
+  return `${parsed.pathname}${qs ? `?${qs}` : ''}${parsed.hash || ''}`;
+}
+
 export interface ConnectLinkParams {
   url: string;
   username?: string;
@@ -128,6 +181,14 @@ function hasConnectParamsInUrl(): boolean {
   return parseConnectFromSearch(window.location.search) !== null;
 }
 
+function hasNextRedirectParamInUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  return resolveSafePostLoginRedirect(
+    new URLSearchParams(window.location.search).get('next'),
+    window.location.origin,
+  ) !== null;
+}
+
 export const LoginPage: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const appearance = useSessionStore((s) => s.appearance);
@@ -158,7 +219,7 @@ export const LoginPage: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [stage, setStage] = useState<'welcome' | 'login'>(() =>
-    authenticated || pendingConnectLink || hasConnectParamsInUrl() ? 'login' : 'welcome',
+    authenticated || pendingConnectLink || hasConnectParamsInUrl() || hasNextRedirectParamInUrl() ? 'login' : 'welcome',
   );
   const [hostUrl, setHostUrl] = useState(defaultHostUrl);
   const [username, setUsername] = useState('');
@@ -188,6 +249,13 @@ export const LoginPage: React.FC = () => {
       }
       const isTailcatUrl = looksLikeTailcatAddress(targetUrl);
       const effectiveTailcat = isTailcatUrl ? true : (useTailcat ?? preferTailcat);
+      const safeNext =
+        !isDesktop && typeof window !== 'undefined'
+          ? resolveSafePostLoginRedirect(
+              new URLSearchParams(window.location.search).get('next'),
+              window.location.origin,
+            )
+          : null;
       setSubmitting(true);
       setError(null);
       try {
@@ -200,6 +268,10 @@ export const LoginPage: React.FC = () => {
         });
         setSucceeded(true);
         setPendingConnectRequest(null);
+        if (safeNext && typeof window !== 'undefined') {
+          window.location.replace(safeNext);
+          return;
+        }
         await Promise.all([refreshHostContext(), useRosterStore.getState().loadAgents()]);
         if (postLoginTab === 'connectors') {
           useUiStore.getState().openConnectors('catalog');

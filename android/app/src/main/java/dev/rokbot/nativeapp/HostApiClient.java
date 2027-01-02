@@ -1207,6 +1207,22 @@ public class HostApiClient {
         return requireJsonObject(res);
     }
 
+    public static String issuePluginUiTicket(Context context, String pluginId) {
+        if (context == null) return null;
+        String cleanId = PluginModel.normalizePluginId(pluginId);
+        if (cleanId.isEmpty()) return null;
+        try {
+            JSONObject req = new JSONObject();
+            req.put("pluginId", cleanId);
+            HttpResult res = authedPost(context, "/local/plugins/ui-ticket", req, 10000);
+            JSONObject body = requireJsonObject(res);
+            String ticket = body.optString("ticket", "").trim();
+            return ticket.isEmpty() ? null : ticket;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static JSONObject searchPluginMarketplace(Context context, String query, String category) throws Exception {
         StringBuilder path = new StringBuilder("/local/plugins/marketplace");
         String sep = "?";

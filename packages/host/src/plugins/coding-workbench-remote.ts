@@ -7,6 +7,7 @@ import type { AuthContext } from '../auth/service.js';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError, isHttpsRequest, validateSameOriginCookieRequest } from '../util/http.js';
+import { renderPluginAuthRequiredHtml } from './plugin-auth-page.js';
 import { isAllowedUpstreamUrl as isAllowedUpstreamUrlImpl } from './agy-remote-client.js';
 import {
   AgyTunnelHub,
@@ -564,10 +565,19 @@ export async function handleCodingWorkbenchHttp(
 
   const authCheck = checkWorkbenchAuth(req, url, auth, deps);
   if (!authCheck.ok) {
-    const wantsHtml = String(req.headers.accept ?? '').includes('text/html');
+    const wantsHtml = String(req.headers.accept ?? '').toLowerCase().includes('text/html');
     if (wantsHtml) {
       res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end('<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;padding:40px;text-align:center"><h2>需要登录 RokBot</h2><p>请从 RokBot 工作台入口打开编码工作台。</p></body>');
+      res.end(
+        renderPluginAuthRequiredHtml({
+          pluginId: CODING_WORKBENCH_PLUGIN_ID,
+          pluginNameZh: '编码工作台',
+          pluginNameEn: 'Coding Workbench',
+          returnPath: req.url || `${pathname}${url.search}`,
+          hintZh: '请登录 RokBot 重新授权，或从 RokBot 工作台入口重新打开编码工作台。',
+          hintEn: 'Sign in to RokBot to re-authorize, or reopen Coding Workbench from the RokBot app.',
+        }),
+      );
     } else {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ ok: false, error: 'authentication required for coding-workbench' }));

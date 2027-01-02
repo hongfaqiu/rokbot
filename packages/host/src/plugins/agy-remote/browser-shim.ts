@@ -102,10 +102,16 @@ export function buildAgyMountShimScript(
   var isEmbeddedSurface = false;
   try {
     var ua = navigator.userAgent || '';
+    var hasEmbedParam = false;
+    try {
+      hasEmbedParam = new URLSearchParams(location.search).get('embed') === 'android';
+    } catch (e) {}
     isEmbeddedSurface = (window.self !== window.top) ||
+      hasEmbedParam ||
       Boolean(window.WebViewDownloadBridge) ||
+      Boolean(window.ReactNativeWebView) ||
       Boolean(window.webkit && window.webkit.messageHandlers) ||
-      /RokBot|Android|iPhone|iPad|iPod/i.test(ua) ||
+      /RokBot/i.test(ua) ||
       ua.indexOf('; wv)') >= 0;
   } catch (e) {
     isEmbeddedSurface = true;
@@ -601,10 +607,13 @@ export function buildAgyMountShimScript(
     }
   } catch (e) {}
 
-  // Restore BASE prefix in top-level desktop address bar only after Antigravity finishes booting,
+  // Restore BASE prefix in top-level browser address bar only after Antigravity finishes booting,
   // so F5 stays mounted without racing the SPA router or breaking embedded mobile WebViews/iframes.
   if (!isEmbeddedSurface) {
-    window.addEventListener('load', function () {
+    var bootRestoreStarted = false;
+    var startRestorePoll = function () {
+      if (bootRestoreStarted) return;
+      bootRestoreStarted = true;
       var attempts = 0;
       var maxAttempts = 67; // ~20s at 300ms
       var restorePrefix = function () {
@@ -620,17 +629,25 @@ export function buildAgyMountShimScript(
         attempts++;
         var bootEl = document.getElementById('__agy_boot');
         var rootEl = document.getElementById('root');
-        var rootReady = Boolean(rootEl && rootEl.childElementCount > 0);
-        if (!bootEl && rootReady) {
-          setTimeout(restorePrefix, 1000);
+        var bodyReady = Boolean(document.body && document.body.childElementCount > 0);
+        var appReady = rootEl ? rootEl.childElementCount > 0 : bodyReady;
+        if (!bootEl && appReady) {
+          setTimeout(restorePrefix, 250);
           return;
         }
         if (attempts < maxAttempts) {
           setTimeout(pollBoot, 300);
+        } else if (!bootEl) {
+          restorePrefix();
         }
       };
-      setTimeout(pollBoot, 300);
-    });
+      setTimeout(pollBoot, 200);
+    };
+    if (document.readyState === 'complete') {
+      startRestorePoll();
+    } else {
+      window.addEventListener('load', startRestorePoll, { once: true });
+    }
   }
 
   try {

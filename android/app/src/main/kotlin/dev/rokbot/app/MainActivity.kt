@@ -562,12 +562,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        pluginDeepLinkPanel?.let { (_, panelTitle, panelUrl) ->
+                        pluginDeepLinkPanel?.let { (panelPluginId, panelTitle, panelUrl) ->
                             PluginWebPanelDialog(
                                 title = panelTitle,
                                 url = panelUrl,
                                 gatewayOrigin = activeGatewayUrl,
                                 authToken = Storage.getToken(this@MainActivity)?.takeIf { it.isNotBlank() },
+                                pluginId = panelPluginId,
+                                onIssueTicket = { pid -> repository.api.issuePluginUiTicket(pid)?.first },
                                 onDismiss = { activePluginDeepLinkPanel.value = null }
                             )
                         }
@@ -712,6 +714,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openResolvedPluginDeepLink(
+        raw: String,
+        pluginRuntime: dev.rokbot.app.data.model.PluginRuntimeResponse?,
+        gatewayUrl: String?
+    ) {
+        val activeRules = buildActivePluginDeepLinkRules(pluginRuntime)
+        val resolved = resolveActivePluginDeepLink(raw, activeRules)
+        if (resolved != null) {
+            if (resolved.rule.openMode == "workbench") {
+                activePluginDeepLinkPanel.value = null
+                val tabId = resolved.rule.workbenchTabId ?: resolved.rule.pluginId
+                val machine = resolved.target.queryParams.firstOrNull { it.first == "machine" || it.first == "machineId" }?.second.orEmpty()
+                val conv = resolved.target.queryParams.firstOrNull { it.first == "c" || it.first == "conversationId" }?.second
+                    ?: resolved.target.relativePath?.let { Regex("/c/([^/?#]+)").find(it)?.groupValues?.getOrNull(1) }.orEmpty()
+                pendingWorkbenchRoute.value = buildWorkbenchNavRoute(
+                    tabId = tabId,
+                    machineId = machine,
+                    conversationId = conv
+                )
+            } else {
+                openPluginDeepLinkPanel(resolved, gatewayUrl)
+            }
+        } else {
+            Toast.makeText(
+                this,
+                if (Localize.isChinese(this)) "该插件未启用或未安装" else "This plugin is not enabled or installed",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     private fun openPluginDeepLinkPanel(
         resolved: ResolvedPluginDeepLink,
         gatewayUrl: String?
@@ -826,28 +859,14 @@ class MainActivity : ComponentActivity() {
         }
 
         if (isPluginScopedUrl(raw)) {
-            val activeRules = buildActivePluginDeepLinkRules(repository.homeState.value.pluginRuntime)
-            val resolved = resolveActivePluginDeepLink(raw, activeRules)
-            if (resolved != null) {
-                if (resolved.rule.openMode == "workbench") {
-                    val tabId = resolved.rule.workbenchTabId ?: resolved.rule.pluginId
-                    val machine = resolved.target.queryParams.firstOrNull { it.first == "machine" || it.first == "machineId" }?.second.orEmpty()
-                    val conv = resolved.target.queryParams.firstOrNull { it.first == "c" || it.first == "conversationId" }?.second
-                        ?: resolved.target.relativePath?.let { Regex("/c/([^/?#]+)").find(it)?.groupValues?.getOrNull(1) }.orEmpty()
-                    pendingWorkbenchRoute.value = buildWorkbenchNavRoute(
-                        tabId = tabId,
-                        machineId = machine,
-                        conversationId = conv
-                    )
-                } else {
-                    openPluginDeepLinkPanel(resolved, gatewayUrl)
-                }
+            val existingRuntime = repository.homeState.value.pluginRuntime
+            if (existingRuntime != null) {
+                openResolvedPluginDeepLink(raw, existingRuntime, gatewayUrl)
             } else {
-                Toast.makeText(
-                    this,
-                    if (Localize.isChinese(this)) "该插件未启用或未安装" else "This plugin is not enabled or installed",
-                    Toast.LENGTH_SHORT
-                ).show()
+                lifecycleScope.launch {
+                    runCatching { repository.refreshPluginRuntime() }
+                    openResolvedPluginDeepLink(raw, repository.homeState.value.pluginRuntime, gatewayUrl)
+                }
             }
             return
         }

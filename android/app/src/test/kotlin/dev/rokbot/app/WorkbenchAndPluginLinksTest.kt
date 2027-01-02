@@ -6,9 +6,11 @@ import dev.rokbot.app.ui.chat.ActivePluginDeepLinkRule
 import dev.rokbot.app.ui.chat.formatFriendlyPluginLinkLabel
 import dev.rokbot.app.ui.chat.resolveActivePluginDeepLink
 import dev.rokbot.app.ui.plugins.WebViewDownloadHelper
+import dev.rokbot.app.ui.plugins.buildExternalPluginPanelUrl
 import dev.rokbot.app.ui.plugins.buildExternalWorkbenchUrl
 import dev.rokbot.app.ui.plugins.buildWorkbenchTabUrl
 import dev.rokbot.app.ui.plugins.buildWorkbenchTargetKey
+import dev.rokbot.app.ui.plugins.extractPluginIdFromPanelUrl
 import dev.rokbot.app.ui.plugins.isAccidentalHostAppRouteForWorkbench
 import dev.rokbot.app.ui.plugins.resolveExternalWorkbenchOverridePath
 import dev.rokbot.app.ui.plugins.stripSensitiveExternalQueryParams
@@ -301,6 +303,62 @@ class WorkbenchAndPluginLinksTest {
         assertEquals(
             "https://hub.rokbot.dev/plugins/agy-remote/?project=p1#sec",
             stripped
+        )
+
+        val agyWithFreshTicket = buildExternalWorkbenchUrl(
+            baseGatewayUrl = "http://127.0.0.1:44479",
+            pluginId = "agy-remote",
+            tabBasePath = "/plugins/agy-remote/",
+            currentUrl = "http://127.0.0.1:44479/c/conv-99?ticket=stale-t&token=long-lived-bearer&prompt=secret",
+            conversationId = null,
+            machineId = "mbp-1",
+            themeParam = "light",
+            langParam = "zh",
+            ticket = "fresh-ui-ticket-123"
+        )
+        assertEquals(
+            "http://127.0.0.1:44479/plugins/agy-remote/c/conv-99?theme=light&hostTheme=light&lang=zh&machine=mbp-1&ticket=fresh-ui-ticket-123",
+            agyWithFreshTicket
+        )
+
+        val genericPluginExternal = buildExternalWorkbenchUrl(
+            baseGatewayUrl = "http://127.0.0.1:44479",
+            pluginId = "custom-plugin",
+            tabBasePath = "/plugin-ui/custom-plugin/",
+            currentUrl = null,
+            conversationId = null,
+            machineId = null,
+            themeParam = "dark",
+            langParam = "en",
+            ticket = "fresh-custom-ticket"
+        )
+        assertEquals(
+            "http://127.0.0.1:44479/plugin-ui/custom-plugin/?theme=dark&hostTheme=dark&lang=en&ticket=fresh-custom-ticket",
+            genericPluginExternal
+        )
+    }
+
+    @Test
+    fun `extractPluginIdFromPanelUrl and buildExternalPluginPanelUrl scope tickets to trusted gateway only`() {
+        assertEquals("agy-remote", extractPluginIdFromPanelUrl("http://127.0.0.1:44479/plugins/agy-remote/__lan/127.0.0.1:3000/"))
+        assertEquals("custom-panel", extractPluginIdFromPanelUrl("https://hub.rokbot.dev/plugin-ui/custom-panel/?theme=dark"))
+        assertEquals(null, extractPluginIdFromPanelUrl("https://evil.example/docs"))
+
+        assertEquals(
+            "http://127.0.0.1:44479/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=1&ticket=fresh-t",
+            buildExternalPluginPanelUrl(
+                panelUrl = "http://127.0.0.1:44479/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=1&ticket=old-t&token=secret",
+                gatewayOrigin = "http://127.0.0.1:44479",
+                ticket = "fresh-t"
+            )
+        )
+        assertEquals(
+            "https://evil.example/docs?foo=1",
+            buildExternalPluginPanelUrl(
+                panelUrl = "https://evil.example/docs?foo=1&ticket=old-t&token=secret",
+                gatewayOrigin = "http://127.0.0.1:44479",
+                ticket = "fresh-t"
+            )
         )
     }
 

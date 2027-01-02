@@ -320,7 +320,7 @@ fun PluginSlotHost(
 
     val widgetOverrides = remember(slotName, agentId) { mutableStateMapOf<String, JsonObject>() }
     var sheetWidgetState by remember { mutableStateOf<Triple<String, PluginI18nText, JsonObject>?>(null) }
-    var webPanelState by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var webPanelState by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var busySlotKey by remember { mutableStateOf<String?>(null) }
 
     fun handleActionResult(
@@ -367,7 +367,7 @@ fun PluginSlotHost(
                         if (u.getQueryParameter("lang") == null) b.appendQueryParameter("lang", langParam)
                         b.build().toString()
                     }.getOrDefault(resolved)
-                    webPanelState = title.resolve(isZh).ifBlank { pluginId } to withTheme
+                    webPanelState = Triple(pluginId, title.resolve(isZh).ifBlank { pluginId }, withTheme)
                 }
             }
         }
@@ -723,12 +723,14 @@ fun PluginSlotHost(
         }
     }
 
-    webPanelState?.let { (panelTitle, panelUrl) ->
+    webPanelState?.let { (panelPluginId, panelTitle, panelUrl) ->
         PluginWebPanelDialog(
             title = panelTitle,
             url = panelUrl,
             gatewayOrigin = effectiveGatewayOrigin,
             authToken = Storage.getToken(context)?.takeIf { it.isNotBlank() },
+            pluginId = panelPluginId,
+            onIssueTicket = { pid -> repository.api.issuePluginUiTicket(pid)?.first },
             onDismiss = { webPanelState = null }
         )
     }
@@ -833,6 +835,36 @@ internal fun shouldEnablePluginPanelDownloadBridge(
     return WebViewDownloadHelper.shouldAttachBearerAuth(panelUrl!!, gatewayOrigin)
 }
 
+internal fun extractPluginIdFromPanelUrl(url: String?): String? {
+    val trimmed = url?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val path = runCatching { URI(trimmed).rawPath }.getOrNull() ?: return null
+    val match = Regex("^/(?:plugins|plugin-ui)/([a-z0-9][a-z0-9_-]{0,63})(?:/|$)", RegexOption.IGNORE_CASE)
+        .find(path)
+        ?: Regex("^/local/plugins/([a-z0-9][a-z0-9_-]{0,63})/ui(?:/|$)", RegexOption.IGNORE_CASE).find(path)
+    return match?.groupValues?.getOrNull(1)?.lowercase(Locale.US)
+}
+
+internal fun buildExternalPluginPanelUrl(
+    panelUrl: String?,
+    gatewayOrigin: String?,
+    ticket: String?
+): String? {
+    val trimmed = panelUrl?.trim().orEmpty()
+    if (!isValidHttpOrHttpsPanelUrl(trimmed)) return null
+    val safeUrl = stripSensitiveExternalQueryParams(trimmed)
+    val cleanTicket = ticket?.trim()?.takeIf { it.isNotEmpty() } ?: return safeUrl
+    if (gatewayOrigin.isNullOrBlank() || !WebViewDownloadHelper.shouldAttachBearerAuth(safeUrl, gatewayOrigin)) {
+        return safeUrl
+    }
+    val hashIdx = safeUrl.indexOf('#')
+    val basePart = if (hashIdx >= 0) safeUrl.substring(0, hashIdx) else safeUrl
+    val fragment = if (hashIdx >= 0) safeUrl.substring(hashIdx) else ""
+    val sep = if (basePart.contains('?')) '&' else '?'
+    val encoded = java.net.URLEncoder.encode(cleanTicket, "UTF-8").replace("+", "%20")
+    return "$basePart${sep}ticket=$encoded$fragment"
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PluginWebPanelDialog(
@@ -840,9 +872,12 @@ fun PluginWebPanelDialog(
     url: String,
     onDismiss: () -> Unit,
     authToken: String? = null,
-    gatewayOrigin: String? = null
+    gatewayOrigin: String? = null,
+    pluginId: String? = null,
+    onIssueTicket: (suspend (String) -> String?)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val validInitialUrl = remember(url) { isValidHttpOrHttpsPanelUrl(url) }
@@ -937,15 +972,26 @@ fun PluginWebPanelDialog(
                     IconButton(onClick = {
                         val candidate = currentUrl.ifBlank { url }
                         if (isValidHttpOrHttpsPanelUrl(candidate)) {
-                            val safeCandidate = stripTicketQueryParam(candidate)
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeCandidate)).apply {
-                                    putExtra("dev.rokbot.nativeapp.ALLOW_EXTERNAL", true)
-                                    if (context !is Activity) {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            scope.launch {
+                                val effectivePluginId = pluginId?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: extractPluginIdFromPanelUrl(candidate)
+                                val freshTicket = if (trustedGatewayPanel && effectivePluginId != null && onIssueTicket != null) {
+                                    runCatching { onIssueTicket(effectivePluginId) }.getOrNull()
+                                } else null
+                                val targetUrl = buildExternalPluginPanelUrl(
+                                    panelUrl = candidate,
+                                    gatewayOrigin = resolvedGatewayOrigin,
+                                    ticket = freshTicket
+                                ) ?: return@launch
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                                        putExtra("dev.rokbot.nativeapp.ALLOW_EXTERNAL", true)
+                                        if (context !is Activity) {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
                                     }
+                                    context.startActivity(intent)
                                 }
-                                context.startActivity(intent)
                             }
                         }
                     }) {

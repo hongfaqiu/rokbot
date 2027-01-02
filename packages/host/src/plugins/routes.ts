@@ -29,6 +29,13 @@ import {
 } from '../kernel/scheduler/automations.js';
 import { ensurePluginScheduleTrigger } from './declarative-schedule.js';
 import { readInstalledPluginStaticAsset, validateRegistryUrl, type RemotePluginBundle } from './hot-plug.js';
+import {
+  PLUGIN_UI_SESSION_COOKIE,
+  PLUGIN_UI_SESSION_TTL_MS,
+  renderPluginAuthRequiredHtml,
+  signPluginUiSessionCookieValue,
+  verifyPluginUiSessionCookie,
+} from './plugin-auth-page.js';
 import { rewritePluginUiHtmlWithTicket } from './ui-html-rewrite.js';
 import type { PluginStateScope } from './state-store.js';
 import {
@@ -94,7 +101,7 @@ function maybeRewritePluginHtml(
   contentType: string,
   pluginId: string,
   ticket: string | null,
-  auth: AuthContext | null,
+  userId: string | null,
   engine: ReturnType<typeof getPluginEngine>,
   baseDir?: string,
 ): string | Buffer {
@@ -102,9 +109,9 @@ function maybeRewritePluginHtml(
   if (!lower.includes('html') && !lower.includes('xhtml')) return data;
   let effectiveTicket = ticket;
   if (!effectiveTicket) {
-    if (!auth) return data;
+    if (!userId) return data;
     try {
-      effectiveTicket = engine.issueUiTicket(pluginId, auth.user.id).ticket;
+      effectiveTicket = engine.issueUiTicket(pluginId, userId).ticket;
     } catch {
       return data;
     }
@@ -112,14 +119,90 @@ function maybeRewritePluginHtml(
   return rewritePluginUiHtmlWithTicket(data.toString('utf8'), pluginId, effectiveTicket, { baseDir });
 }
 
-function sendSandboxedHtml(res: ServerResponse, html: string, csp: string): void {
+function sendSandboxedHtml(
+  res: ServerResponse,
+  html: string,
+  csp: string,
+  extraHeaders: Record<string, string | string[]> = {},
+): void {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': csp,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
   });
   res.end(html);
+}
+
+function resolvePluginUiAuth(
+  req: IncomingMessage,
+  url: URL,
+  pluginId: string,
+  auth: AuthContext | null,
+  deps: PluginRouteDeps,
+  engine: ReturnType<typeof getPluginEngine>,
+): { ok: true; userId: string; ticket: string | null; setCookieHeader?: string } | { ok: false } {
+  const encodedPluginId = encodeURIComponent(pluginId);
+  const secureAttr = isHttpsRequest(req) ? '; Secure' : '';
+  const buildSetCookie = (uid: string) =>
+    `${PLUGIN_UI_SESSION_COOKIE}=${encodeURIComponent(signPluginUiSessionCookieValue(deps.db, pluginId, uid))}; Path=/plugin-ui/${encodedPluginId}; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(PLUGIN_UI_SESSION_TTL_MS / 1000)}${secureAttr}`;
+
+  if (auth) {
+    const existing = verifyPluginUiSessionCookie(deps.db, pluginId, req.headers.cookie);
+    return {
+      ok: true,
+      userId: auth.user.id,
+      ticket: null,
+      ...(existing && existing.userId === auth.user.id ? {} : { setCookieHeader: buildSetCookie(auth.user.id) }),
+    };
+  }
+  const ticket = url.searchParams.get('ticket');
+  const ticketDetails = engine.verifyUiTicketDetails(pluginId, ticket);
+  if (ticketDetails) {
+    return {
+      ok: true,
+      userId: ticketDetails.userId,
+      ticket,
+      setCookieHeader: buildSetCookie(ticketDetails.userId),
+    };
+  }
+  const sess = verifyPluginUiSessionCookie(deps.db, pluginId, req.headers.cookie);
+  if (sess) {
+    return { ok: true, userId: sess.userId, ticket: null };
+  }
+  return { ok: false };
+}
+
+function sendPluginUiUnauthorized(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  pluginId: string,
+  engine: ReturnType<typeof getPluginEngine>,
+): void {
+  const wantsHtml = String(req.headers.accept ?? '').toLowerCase().includes('text/html');
+  if (!wantsHtml) {
+    throw unauthorized('valid plugin UI ticket or authentication required');
+  }
+  const plugin = engine.getInstalled(pluginId);
+  const nameZh = plugin?.nameI18n?.zh || plugin?.name || pluginId;
+  const nameEn = plugin?.nameI18n?.en || plugin?.name || pluginId;
+  const returnPath =
+    pluginId === AGY_REMOTE_PLUGIN_ID
+      ? `${AGY_REMOTE_MOUNT_PREFIX}/${url.search}`
+      : pluginId === CODING_WORKBENCH_PLUGIN_ID
+        ? `${CODING_WORKBENCH_MOUNT_PREFIX}/${url.search}`
+        : req.url || `${url.pathname}${url.search}`;
+  res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(
+    renderPluginAuthRequiredHtml({
+      pluginId,
+      pluginNameZh: nameZh,
+      pluginNameEn: nameEn,
+      returnPath,
+    }),
+  );
 }
 
 export async function handlePluginRoutes(
@@ -137,10 +220,10 @@ export async function handlePluginRoutes(
   const pluginUiMatch = /^\/plugin-ui\/([^/]+)\/?$/.exec(pathname);
   if (pluginUiMatch && method === 'GET') {
     const pluginId = safeDecodeUriComponent(pluginUiMatch[1]!);
-    const ticket = url.searchParams.get('ticket');
-    const ticketOk = engine.verifyUiTicket(pluginId, ticket);
-    if (!ticketOk && !auth) {
-      throw unauthorized('valid plugin UI ticket or authentication required');
+    const uiAuth = resolvePluginUiAuth(req, url, pluginId, auth, deps, engine);
+    if (!uiAuth.ok) {
+      sendPluginUiUnauthorized(req, res, url, pluginId, engine);
+      return true;
     }
     if (pluginId === AGY_REMOTE_PLUGIN_ID) {
       res.writeHead(302, { Location: `${AGY_REMOTE_MOUNT_PREFIX}/${url.search}`, 'Cache-Control': 'no-store' });
@@ -157,6 +240,9 @@ export async function handlePluginRoutes(
     if (!installedPlugin || !installedPlugin.enabled) {
       throw notFound(`plugin not found or disabled: ${pluginId}`);
     }
+    const cookieHdr: Record<string, string | string[]> = uiAuth.setCookieHeader
+      ? { 'Set-Cookie': uiAuth.setCookieHeader }
+      : {};
     const diskEntry = await readInstalledPluginStaticAsset({
       dataDir: deps.db.dataDir,
       pluginId,
@@ -168,14 +254,15 @@ export async function handlePluginRoutes(
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': buildDiskPluginHtmlCsp(pluginId, url, req),
+        ...cookieHdr,
       });
       // Sandboxed iframes (opaque origin) can't authenticate relative asset requests (./app.js),
       // so hand them a ticket-bearing copy of the HTML.
-      res.end(maybeRewritePluginHtml(diskEntry.data, diskEntry.contentType, pluginId, ticketOk ? ticket : null, auth, engine));
+      res.end(maybeRewritePluginHtml(diskEntry.data, diskEntry.contentType, pluginId, uiAuth.ticket, uiAuth.userId, engine));
       return true;
     }
     const { html, csp } = engine.renderPluginUiHtml(pluginId, theme);
-    sendSandboxedHtml(res, html, csp);
+    sendSandboxedHtml(res, html, csp, cookieHdr);
     return true;
   }
 
@@ -184,10 +271,10 @@ export async function handlePluginRoutes(
   if (pluginAssetMatch && method === 'GET') {
     const pluginId = safeDecodeUriComponent(pluginAssetMatch[1]!);
     const assetPath = safeDecodeUriComponent(pluginAssetMatch[2]!);
-    const ticket = url.searchParams.get('ticket');
-    const ticketOk = engine.verifyUiTicket(pluginId, ticket);
-    if (!ticketOk && !auth) {
-      throw unauthorized('valid plugin UI ticket or authentication required');
+    const uiAuth = resolvePluginUiAuth(req, url, pluginId, auth, deps, engine);
+    if (!uiAuth.ok) {
+      sendPluginUiUnauthorized(req, res, url, pluginId, engine);
+      return true;
     }
     const installedPlugin = engine.getInstalled(pluginId);
     if (!installedPlugin || !installedPlugin.enabled) {
@@ -210,6 +297,9 @@ export async function handlePluginRoutes(
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     };
+    if (uiAuth.setCookieHeader) {
+      assetHeaders['Set-Cookie'] = uiAuth.setCookieHeader;
+    }
     const lowerCt = asset.contentType.toLowerCase();
     if (lowerCt.includes('html') || lowerCt.includes('xhtml')) {
       assetHeaders['Content-Security-Policy'] = buildDiskPluginHtmlCsp(pluginId, url, req);
@@ -225,7 +315,7 @@ export async function handlePluginRoutes(
     }`;
     res.end(
       lowerCt.includes('html') || lowerCt.includes('xhtml')
-        ? maybeRewritePluginHtml(asset.data, asset.contentType, pluginId, ticketOk ? ticket : null, auth, engine, assetBaseDir)
+        ? maybeRewritePluginHtml(asset.data, asset.contentType, pluginId, uiAuth.ticket, uiAuth.userId, engine, assetBaseDir)
         : asset.data,
     );
     return true;

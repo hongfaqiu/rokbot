@@ -749,34 +749,37 @@ public class PluginWorkbenchActivity extends Activity {
     private void openInExternalBrowser() {
         final boolean dark = p.dark;
         final boolean chinese = Localize.isChinese(this);
-        Uri syncUri = buildExternalBrowserUri(this, mPluginId, mSessionId, mMachineId, dark, chinese);
-        if (syncUri != null) {
-            launchExternalBrowserUri(syncUri);
-            return;
-        }
         final Context appCtx = getApplicationContext();
         final String pluginId = mPluginId;
         final String sessionId = mSessionId;
         final String machineId = mMachineId;
         new Thread(() -> {
-            String resolved = null;
-            try {
-                resolved = GatewayEndpointRouter.resolveGatewayBaseUrl(appCtx);
-            } catch (Throwable ignored) {}
-            String base = selectEffectiveHttpGatewayUrl(
-                    resolved,
-                    Storage.getDirectFallbackUrl(appCtx),
-                    Storage.getGatewayUrl(appCtx));
+            String base = resolveEffectiveHttpGatewayUrl(appCtx);
+            if (base == null || base.isEmpty()) {
+                String resolved = null;
+                try {
+                    resolved = GatewayEndpointRouter.resolveGatewayBaseUrl(appCtx);
+                } catch (Throwable ignored) {}
+                base = selectEffectiveHttpGatewayUrl(
+                        resolved,
+                        Storage.getDirectFallbackUrl(appCtx),
+                        Storage.getGatewayUrl(appCtx));
+            }
             if (base == null || base.isEmpty()) return;
             String path = PluginModel.buildWorkbenchPath(pluginId, sessionId, machineId, dark, chinese, false);
-            Uri target = sanitizeExternalActionViewUri(Uri.parse(base + (path.startsWith("/") ? path : "/" + path)));
-            if (target != null) {
-                mMain.post(() -> {
-                    if (!mDestroyed && !isDestroyed()) {
-                        launchExternalBrowserUri(target);
-                    }
-                });
+            Uri sanitized = sanitizeExternalActionViewUri(Uri.parse(base + (path.startsWith("/") ? path : "/" + path)));
+            if (sanitized == null) return;
+            String ticket = HostApiClient.issuePluginUiTicket(appCtx, pluginId);
+            String finalStr = sanitized.toString();
+            if (ticket != null && !ticket.isEmpty()) {
+                finalStr = finalStr + (finalStr.contains("?") ? "&" : "?") + "ticket=" + PluginModel.urlEncode(ticket);
             }
+            final Uri target = Uri.parse(finalStr);
+            mMain.post(() -> {
+                if (!mDestroyed && !isDestroyed()) {
+                    launchExternalBrowserUri(target);
+                }
+            });
         }, "RokBotWbExtUrl").start();
     }
 
