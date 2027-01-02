@@ -2539,6 +2539,12 @@ private struct ChatTranscriptScrollView: View {
                             Spacer()
                             if vm.isLoadingOlder {
                                 ProgressView()
+                            } else if vm.olderLoadError != nil {
+                                Button(L10n.t("加载更早记录失败 · 点击重试", "Failed to load older · Tap to retry")) {
+                                    Task { await controller.loadOlderPreservingPosition(proxy: proxy) }
+                                }
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.textSecondary)
                             } else {
                                 Button(L10n.t("加载更早消息", "Load older")) {
                                     Task { await controller.loadOlderPreservingPosition(proxy: proxy) }
@@ -2550,7 +2556,7 @@ private struct ChatTranscriptScrollView: View {
                         }
                         .padding(.vertical, 8)
                         .onAppear {
-                            if ui.userScrolledSinceOpen && !vm.isLoadingInitial {
+                            if ui.userScrolledSinceOpen && !vm.isLoadingInitial && vm.olderLoadError == nil {
                                 Task { await controller.loadOlderPreservingPosition(proxy: proxy) }
                             }
                         }

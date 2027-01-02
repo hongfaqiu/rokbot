@@ -1281,6 +1281,47 @@ internal sealed interface ChatRowModel {
     }
 }
 
+internal data class OlderPaginationSnapshot(
+    val nearTop: Boolean,
+    val beforeSeq: Long?,
+    val isLoadingOlder: Boolean,
+    val olderLoadError: String?
+)
+
+internal data class OlderPaginationStep(
+    val nextLastAttemptedBeforeSeq: Long?,
+    val shouldTriggerLoad: Boolean,
+    val shouldClearError: Boolean
+)
+
+internal fun stepOlderPaginationTrigger(
+    nearTop: Boolean,
+    beforeSeq: Long?,
+    isLoadingOlder: Boolean,
+    olderLoadError: String?,
+    lastAttemptedBeforeSeq: Long?
+): OlderPaginationStep {
+    if (!nearTop) {
+        return OlderPaginationStep(
+            nextLastAttemptedBeforeSeq = null,
+            shouldTriggerLoad = false,
+            shouldClearError = olderLoadError != null
+        )
+    }
+    if (beforeSeq != null && !isLoadingOlder && olderLoadError == null && beforeSeq != lastAttemptedBeforeSeq) {
+        return OlderPaginationStep(
+            nextLastAttemptedBeforeSeq = beforeSeq,
+            shouldTriggerLoad = true,
+            shouldClearError = false
+        )
+    }
+    return OlderPaginationStep(
+        nextLastAttemptedBeforeSeq = lastAttemptedBeforeSeq,
+        shouldTriggerLoad = false,
+        shouldClearError = false
+    )
+}
+
 internal fun resolveLazyUnreadDividerIndex(rowsReversed: List<ChatRowModel>): Int {
     val idx = rowsReversed.indexOfFirst { it is ChatRowModel.NewUnreadDivider }
     return if (idx >= 0) idx + 1 else -1
@@ -3240,12 +3281,16 @@ fun ChatScreen(
                 return true
             }
             if (!allowLoadOlder) return false
-            if (repository.chatState.value.nextBeforeSeq == null || attempts >= 8) {
+            if (repository.chatState.value.nextBeforeSeq == null || attempts >= 20) {
                 Toast.makeText(context, trZh(isZh, "未在已加载的记录中找到该消息", "Message not found in loaded history"), Toast.LENGTH_SHORT).show()
                 return false
             }
             attempts++
-            repository.loadOlderMessages()
+            val loaded = repository.loadOlderMessages()
+            if (!loaded) {
+                Toast.makeText(context, trZh(isZh, "加载更早记录失败，请稍后重试", "Failed to load older history"), Toast.LENGTH_SHORT).show()
+                return false
+            }
             delay(120L)
         }
     }
@@ -3831,6 +3876,7 @@ fun ChatScreen(
     // Do NOT key on isLoadingOlder (mutating it cancels the in-flight load!).
     val latestNextBeforeSeq by rememberUpdatedState(chatState.nextBeforeSeq)
     val latestIsLoadingOlder by rememberUpdatedState(chatState.isLoadingOlder)
+    val latestOlderLoadError by rememberUpdatedState(chatState.olderLoadError)
     LaunchedEffect(agentId, listState) {
         var lastAttemptedBeforeSeq: Long? = null
         snapshotFlow {
@@ -3838,14 +3884,22 @@ fun ChatScreen(
             val total = info.totalItemsCount
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             val nearTop = total > 0 && lastVisible >= (total - 15).coerceAtLeast(0)
-            Triple(nearTop, latestNextBeforeSeq, latestIsLoadingOlder)
+            OlderPaginationSnapshot(nearTop, latestNextBeforeSeq, latestIsLoadingOlder, latestOlderLoadError)
         }
             .distinctUntilChanged()
-            .collect { (nearTop, beforeSeq, loading) ->
-                if (!nearTop) {
-                    lastAttemptedBeforeSeq = null
-                } else if (beforeSeq != null && !loading && beforeSeq != lastAttemptedBeforeSeq) {
-                    lastAttemptedBeforeSeq = beforeSeq
+            .collect { (nearTop, beforeSeq, loading, loadError) ->
+                val step = stepOlderPaginationTrigger(
+                    nearTop = nearTop,
+                    beforeSeq = beforeSeq,
+                    isLoadingOlder = loading,
+                    olderLoadError = loadError,
+                    lastAttemptedBeforeSeq = lastAttemptedBeforeSeq
+                )
+                lastAttemptedBeforeSeq = step.nextLastAttemptedBeforeSeq
+                if (step.shouldClearError) {
+                    repository.clearOlderLoadError()
+                }
+                if (step.shouldTriggerLoad) {
                     repository.loadOlderMessages()
                 }
             }
@@ -5470,6 +5524,42 @@ fun ChatScreen(
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                                }
+                                            }
+                                        } else if (chatState.olderLoadError != null && chatState.nextBeforeSeq != null) {
+                                            item(key = "older_load_error_retry") {
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = colors.bgSurface2,
+                                                        border = BorderStroke(1.dp, colors.border),
+                                                        modifier = Modifier.clickable {
+                                                            RokBotHaptics.tick(hostView)
+                                                            scope.launch { repository.loadOlderMessages() }
+                                                        }
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Refresh,
+                                                                contentDescription = null,
+                                                                tint = colors.textSecondary,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            Text(
+                                                                text = trZh(isZh, "加载更早记录失败 · 点击重试", "Failed to load older · Tap to retry"),
+                                                                color = colors.textSecondary,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Medium
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

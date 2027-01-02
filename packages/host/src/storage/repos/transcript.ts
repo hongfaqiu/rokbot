@@ -676,8 +676,22 @@ export function getActiveTranscriptAfterSeq(self: TranscriptStore, agentId: stri
 export function getTranscriptWindowForDisplay(self: TranscriptStore, agentId: string, beforeSeq?: number, limit = 80): { entries: TolerantTranscriptEntry[]; nextBeforeSeq?: number } {
   const capped = Math.max(1, Math.min(500, limit));
   const hasBefore = beforeSeq !== undefined;
+  const msgChannelSql =
+    "CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.channel'), '') ELSE '' END";
+  const msgRoleSql =
+    "CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.role'), '') ELSE '' END";
+  const smTypeSql =
+    "CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.message.type'), '') ELSE '' END";
+  const smChannelSql =
+    "CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.message.channel'), json_extract(payload_json, '$.channel'), '') ELSE '' END";
+  const isOffChatExpr = (chExpr: string) =>
+    `(${chExpr} = 'voice' OR ${chExpr} LIKE 'voice:%' OR ${chExpr} LIKE 'meeting:%' OR ${chExpr} LIKE 'meeting-request:%')`;
   const visWhere =
-    "kind NOT IN ('reasoning', 'thinking', 'runtime-context', 'tool-call', 'tool-result', 'turn-started', 'turn-ended') OR (kind = 'turn-ended' AND payload_json LIKE '%\"status\":\"error\"%')";
+    "(kind NOT IN ('reasoning', 'thinking', 'runtime-context', 'tool-call', 'tool-result', 'turn-started', 'turn-ended', 'request-id', 'status', 'memory-extraction', 'introduction-pending', 'runner-event', 'tool-progress') " +
+    `AND NOT (kind = 'message' AND (${msgRoleSql} = 'system' OR ${isOffChatExpr(msgChannelSql)})) ` +
+    `AND NOT (kind = 'send-message' AND ${smTypeSql} <> 'voice-call-receipt' AND ${isOffChatExpr(smChannelSql)})) ` +
+    "OR (kind = 'turn-ended' AND payload_json LIKE '%\"status\":\"error\"%') " +
+    "OR (kind = 'tool-result' AND (payload_json LIKE '%screenshotUrl%' OR payload_json LIKE '%imageUrl%' OR payload_json LIKE '%screenshotPath%'))";
 
   const visibleSeqRows = hasBefore
     ? (self.db
@@ -692,7 +706,17 @@ export function getTranscriptWindowForDisplay(self: TranscriptStore, agentId: st
         .all(agentId, capped + 1) as { seq: number }[]);
 
   if (visibleSeqRows.length === 0) {
-    return self.getTranscriptTail(agentId, beforeSeq, Math.min(40, capped));
+    if (hasBefore) {
+      return { entries: [] };
+    }
+    const tail = self.getTranscriptTail(agentId, beforeSeq, Math.min(40, capped));
+    const nonBranched = tail.entries.filter((e) => !(e as { branched?: boolean }).branched);
+    if (nonBranched.length === 0) {
+      return { entries: [] };
+    }
+    return tail.nextBeforeSeq !== undefined && nonBranched.length === tail.entries.length
+      ? { entries: nonBranched, nextBeforeSeq: tail.nextBeforeSeq }
+      : { entries: nonBranched };
   }
 
   const hasMore = visibleSeqRows.length > capped;
@@ -768,8 +792,17 @@ export function getTranscriptWindowForDisplay(self: TranscriptStore, agentId: st
     }
   }
 
+  const hiddenWireKinds = new Set([
+    'request-id',
+    'status',
+    'memory-extraction',
+    'introduction-pending',
+    'runner-event',
+    'tool-progress',
+  ]);
   const entries: TolerantTranscriptEntry[] = [];
   for (const r of rangeRows) {
+    if (hiddenWireKinds.has(r.kind)) continue;
     if (r.kind === 'tool-call' || r.kind === 'tool-result') {
       if (!includeToolSeqs.has(r.seq)) continue;
     } else if (r.kind === 'turn-started') {
@@ -778,7 +811,18 @@ export function getTranscriptWindowForDisplay(self: TranscriptStore, agentId: st
       const isErr = r.payload_json.includes('"status":"error"');
       if (!isErr && r.seq !== latestTurnRowSeq) continue;
     }
-    entries.push(sanitizeTranscriptEntryForRead(JSON.parse(r.payload_json) as TolerantTranscriptEntry));
+    const parsed = safeJsonParse<TolerantTranscriptEntry | null>(r.payload_json, null);
+    if (!parsed) continue;
+    if (parsed.kind === 'message') {
+      const msg = parsed as { role?: unknown; channel?: unknown };
+      if (msg.role === 'system' || isOffChatChannel(msg.channel)) continue;
+    } else if (parsed.kind === 'send-message') {
+      const sm = parsed as { channel?: unknown; message?: { type?: unknown; channel?: unknown } };
+      if (sm.message?.type !== 'voice-call-receipt' && isOffChatChannel(sm.message?.channel ?? sm.channel)) {
+        continue;
+      }
+    }
+    entries.push(sanitizeTranscriptEntryForRead(parsed));
   }
 
   return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
