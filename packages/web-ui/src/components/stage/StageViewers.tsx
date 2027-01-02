@@ -430,11 +430,11 @@ export const StageViewerPane: React.FC<{
       <div className="h-12 px-3.5 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0 flex items-center gap-2">
           {item.kind === 'diff' ? (
-            <GitCompare className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+            <GitCompare className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
           ) : item.kind === 'xlsx' ? (
             <FileSpreadsheet className="w-4 h-4 text-emerald-500 shrink-0" />
           ) : (
-            <FileText className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+            <FileText className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
           )}
           <div className="min-w-0">
             <div data-testid="stage-viewer-title" className="text-[13.5px] font-semibold truncate">
@@ -480,7 +480,7 @@ export const StageViewerPane: React.FC<{
                 className="w-7 h-7 rounded-full hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-secondary)] cursor-pointer"
               >
                 {canvasMeta?.visibility === 'public' ? (
-                  <Globe className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+                  <Globe className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
                 ) : (
                   <Lock className="w-3.5 h-3.5" />
                 )}
@@ -813,7 +813,7 @@ export const StageViewerPane: React.FC<{
         {selectedQuote && (
           <div className="px-2.5 py-1.5 rounded-[10px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] text-[11.5px] flex items-center justify-between gap-2">
             <span className="truncate text-[var(--rok-text-secondary)]">
-              <MessageSquarePlus className="w-3 h-3 inline mr-1 text-[var(--rok-blue-accent)]" />
+              <MessageSquarePlus className="w-3 h-3 inline mr-1 text-[var(--rok-text-primary)]" />
               {selectedQuote}
             </span>
             <button

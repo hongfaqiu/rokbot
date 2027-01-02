@@ -232,7 +232,7 @@ internal fun RoutineDetailScreen(
                         fontSize = 12.sp
                     )
                     if (isToggling) {
-                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.6.dp, color = colors.blueAccent)
+                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.6.dp, color = colors.textPrimary)
                     }
                 }
             }
@@ -292,7 +292,7 @@ internal fun RoutineDetailScreen(
         AnimatedVisibility(visible = testRunStatus != null) {
             testRunStatus?.let { status ->
                 val bannerColor = when (status) {
-                    is RoutineTestRunStatus.Running -> colors.blueAccent
+                    is RoutineTestRunStatus.Running -> colors.textPrimary
                     is RoutineTestRunStatus.Success -> colors.success
                     is RoutineTestRunStatus.Error -> colors.danger
                 }
@@ -378,7 +378,7 @@ internal fun RoutineDetailScreen(
                 Icon(
                     imageVector = if (isWebhook) Icons.Rounded.Public else Icons.Rounded.Schedule,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(12.dp))
@@ -451,7 +451,7 @@ internal fun RoutineDetailScreen(
                     Icon(
                         imageVector = if (currentPolicy == "allow-all") Icons.Rounded.WarningAmber else Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = if (currentPolicy == "allow-all") colors.warning else colors.blueAccent,
+                        tint = if (currentPolicy == "allow-all") colors.warning else colors.textPrimary,
                         modifier = Modifier.size(19.dp)
                     )
                     Text(
@@ -511,7 +511,7 @@ internal fun RoutineDetailScreen(
                     ) {
                         Text(credError.orEmpty(), color = colors.danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
                         TextButton(onClick = { reloadKey++ }) {
-                            Text(tr("重试", "Retry"), color = colors.blueAccent)
+                            Text(tr("重试", "Retry"), color = colors.textPrimary)
                         }
                     }
                 } else if (credential != null) {
@@ -699,8 +699,8 @@ internal fun RoutineDetailScreen(
                         },
                         shape = RoundedCornerShape(RokBotRadius.md),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.blueAccent.copy(alpha = 0.14f),
-                            contentColor = colors.blueAccent
+                            containerColor = colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.09f),
+                            contentColor = colors.textPrimary
                         ),
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp)
                     ) {
@@ -708,7 +708,7 @@ internal fun RoutineDetailScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
-                                color = colors.blueAccent
+                                color = colors.textPrimary
                             )
                         } else {
                             Icon(
@@ -728,7 +728,7 @@ internal fun RoutineDetailScreen(
 
                 webhookTestBanner?.let { status ->
                     val bannerColor = when (status) {
-                        is RoutineTestRunStatus.Running -> colors.blueAccent
+                        is RoutineTestRunStatus.Running -> colors.textPrimary
                         is RoutineTestRunStatus.Success -> colors.success
                         is RoutineTestRunStatus.Error -> colors.danger
                     }
@@ -805,7 +805,7 @@ internal fun RoutineDetailScreen(
                             Icon(
                                 imageVector = Icons.Rounded.History,
                                 contentDescription = null,
-                                tint = colors.blueAccent,
+                                tint = colors.textPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
@@ -831,7 +831,7 @@ internal fun RoutineDetailScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.Refresh,
                                             contentDescription = tr("刷新", "Refresh"),
-                                            tint = colors.blueAccent,
+                                            tint = colors.textPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -1147,7 +1147,7 @@ private fun MorphCopyButton(
                 Icon(
                     imageVector = Icons.Rounded.ContentCopy,
                     contentDescription = tr("复制", "Copy"),
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1214,7 +1214,7 @@ private fun RoutineRunHistoryCard(
                         statusLower in setOf("failed", "error", "errored") ->
                             tr("失败", "Failed") to colors.danger
                         statusLower in setOf("running", "pending", "claimed") ->
-                            tr("运行中", "Running") to colors.blueAccent
+                            tr("运行中", "Running") to colors.textPrimary
                         else -> run.status.ifBlank { tr("未知", "Unknown") } to colors.textSecondary
                     }
                     val durationText = formatRunDuration(run.effectiveDurationMs)
@@ -1306,7 +1306,7 @@ private fun RoutineRunHistoryCard(
                         } else {
                             Text(
                                 text = tr("加载更多运行记录", "Load more runs"),
-                                color = colors.blueAccent,
+                                color = colors.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )

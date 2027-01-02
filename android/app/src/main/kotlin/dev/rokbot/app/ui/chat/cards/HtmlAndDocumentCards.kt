@@ -167,7 +167,7 @@ internal fun OasisSnapshotPreviewBox(
                     .fillMaxWidth()
                     .padding(vertical = 28.dp)
             ) {
-                Icon(Icons.Rounded.Code, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(22.dp))
+                Icon(Icons.Rounded.Code, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(22.dp))
                 Text(
                     text = tr("点击打开交互卡片", "Tap to open interactive card"),
                     color = colors.textSecondary,
@@ -225,7 +225,7 @@ fun HtmlCard(
 
     RichCardShell(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.Code, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(19.dp))
+            Icon(Icons.Rounded.Code, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(19.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(heading, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrBlank()) {
@@ -234,7 +234,7 @@ fun HtmlCard(
             }
             StatusPill(
                 label = if (snapshotEngine == "oasis") "Oasis" else "HTML",
-                color = colors.blueAccent
+                color = colors.textSecondary
             )
         }
 
@@ -340,7 +340,7 @@ fun DocumentCard(
                     }
                     highlights.forEach { h ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(13.dp).padding(top = 2.dp))
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(13.dp).padding(top = 2.dp))
                             Text(h, color = colors.textPrimary, fontSize = 11.5.sp)
                         }
                     }
@@ -359,15 +359,15 @@ fun DocumentCard(
                         }
                     },
                     shape = RoundedCornerShape(999.dp),
-                    color = colors.blueAccent
+                    color = colors.accent
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Text(tr("预览 PDF", "Preview PDF"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(14.dp))
+                        Text(tr("预览 PDF", "Preview PDF"), color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

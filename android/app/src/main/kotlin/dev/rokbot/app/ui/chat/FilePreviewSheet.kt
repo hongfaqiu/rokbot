@@ -674,9 +674,9 @@ fun FilePreviewSheet(
                                                                 ).show()
                                                             }
                                                         ) {
-                                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.textPrimary)
                                                             Spacer(Modifier.width(4.dp))
-                                                            Text(tr("复制", "Copy"), color = colors.blueAccent, fontSize = 13.sp)
+                                                            Text(tr("复制", "Copy"), color = colors.textPrimary, fontSize = 13.sp)
                                                         }
                                                     }
                                                     Box(
@@ -755,7 +755,7 @@ private fun DownloadSpinnerView(
         if (totalBytes > 0L && downloadedBytes > 0L) {
             CircularProgressIndicator(
                 progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.04f, 1f) },
-                color = colors.blueAccent,
+                color = colors.textPrimary,
                 strokeWidth = 3.dp,
                 modifier = Modifier.size(32.dp)
             )
@@ -768,7 +768,7 @@ private fun DownloadSpinnerView(
             )
         } else {
             CircularProgressIndicator(
-                color = colors.blueAccent,
+                color = colors.textPrimary,
                 strokeWidth = 3.dp,
                 modifier = Modifier.size(30.dp)
             )
@@ -802,7 +802,7 @@ private fun AudioNowPlayingView(
     val sand = RokBotSandTokens
     val botTint = LocalBotTint.current
     val haptics = rememberRokBotHaptics()
-    val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
+    val accent = if (botTint.enabled) botTint.strong else colors.accent
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isPlaying by remember { mutableStateOf(false) }
@@ -2231,9 +2231,9 @@ private fun JsonDocumentPreviewer(
                     ).show()
                 }
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.textPrimary)
                 Spacer(Modifier.width(4.dp))
-                Text(tr("复制", "Copy"), color = colors.blueAccent, fontSize = 13.sp)
+                Text(tr("复制", "Copy"), color = colors.textPrimary, fontSize = 13.sp)
             }
         }
 
@@ -2310,7 +2310,7 @@ private fun JsonDocumentPreviewer(
                         if (node.key != null) {
                             Text(
                                 text = "${node.key}: ",
-                                color = colors.blueAccent,
+                                color = colors.textPrimary,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
@@ -3022,7 +3022,7 @@ private fun TruncatedPreviewBanner(
                 onClick = onOpenExternal,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
-                Text(tr("用其他应用打开", "Open externally"), color = colors.blueAccent, fontSize = 12.sp)
+                Text(tr("用其他应用打开", "Open externally"), color = colors.textPrimary, fontSize = 12.sp)
             }
         }
     }
@@ -3135,9 +3135,9 @@ private fun OfficeDocumentPreviewer(
                         Toast.makeText(context, if (isZh) "已复制文本" else "Copied text", Toast.LENGTH_SHORT).show()
                     }
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.textPrimary)
                     Spacer(Modifier.width(4.dp))
-                    Text(tr("复制", "Copy"), color = colors.blueAccent, fontSize = 12.5.sp)
+                    Text(tr("复制", "Copy"), color = colors.textPrimary, fontSize = 12.5.sp)
                 }
                 if (canOpenExternal) {
                     TextButton(
@@ -3146,9 +3146,9 @@ private fun OfficeDocumentPreviewer(
                             onOpenExternal()
                         }
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.blueAccent)
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp), tint = colors.textPrimary)
                         Spacer(Modifier.width(4.dp))
-                        Text(tr("打开", "Open"), color = colors.blueAccent, fontSize = 12.5.sp)
+                        Text(tr("打开", "Open"), color = colors.textPrimary, fontSize = 12.5.sp)
                     }
                 }
             }

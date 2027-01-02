@@ -206,7 +206,7 @@ fun VoiceCallTranscriptSheet(
     val scope = rememberCoroutineScope()
     val haptics = rememberRokBotHaptics()
     val botTint = LocalBotTint.current
-    val accent = if (botTint.enabled) botTint.strong else colors.blueAccent
+    val accent = if (botTint.enabled) botTint.strong else colors.accent
 
     val hostKey = runCatching { repository.api.currentHostStorageKey() }.getOrDefault("default")
     val cacheKey = remember(hostKey, agentId, receipt.callId) {
@@ -595,13 +595,13 @@ fun VoiceCallTranscriptSheet(
                             Icon(
                                 imageVector = if (playingFullCall) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                                 contentDescription = null,
-                                tint = if (playingFullCall) colors.danger else if (botTint.enabled) botTint.onSolid else Color.White,
+                                tint = if (playingFullCall) colors.danger else if (botTint.enabled) botTint.onSolid else colors.accentText,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = if (playingFullCall) tr("停止播放", "Stop") else tr("播放全程", "Play Full Call"),
-                                color = if (playingFullCall) colors.danger else if (botTint.enabled) botTint.onSolid else Color.White,
+                                color = if (playingFullCall) colors.danger else if (botTint.enabled) botTint.onSolid else colors.accentText,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

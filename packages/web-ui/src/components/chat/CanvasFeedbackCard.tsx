@@ -140,7 +140,7 @@ export const CanvasFeedbackCard: React.FC<CanvasFeedbackCardProps> = ({
       {/* Header */}
       <div className="px-3 py-2 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/55 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[10.5px] font-semibold shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] text-[10.5px] font-semibold shrink-0">
             <LayoutGrid className="w-3 h-3" />
             <span>{bi('画布批注', 'Canvas Feedback', lang)}</span>
           </span>
@@ -167,7 +167,7 @@ export const CanvasFeedbackCard: React.FC<CanvasFeedbackCardProps> = ({
             onClick={handleOpenCanvas}
             data-testid="canvas-feedback-minimap"
             title={bi('点击打开画布查看批注位置', 'Click to inspect pin location on canvas', lang)}
-            className="w-[72px] h-[48px] rounded-[8px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] relative shrink-0 overflow-hidden cursor-pointer hover:border-[var(--rok-blue-accent)]/60 transition"
+            className="w-[72px] h-[48px] rounded-[8px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] relative shrink-0 overflow-hidden cursor-pointer hover:border-[var(--rok-accent)]/50 transition"
             style={{
               backgroundImage:
                 'linear-gradient(to right, rgba(128,128,128,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(128,128,128,0.12) 1px, transparent 1px)',
@@ -177,7 +177,7 @@ export const CanvasFeedbackCard: React.FC<CanvasFeedbackCardProps> = ({
             {feedback.region ? (
               <span
                 data-testid="canvas-feedback-region-box"
-                className="absolute border border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/25 rounded-[2px]"
+                className="absolute border border-[var(--rok-accent)] bg-[var(--rok-accent)]/20 rounded-[2px]"
                 style={{
                   left: `${feedback.region.xPct}%`,
                   top: `${feedback.region.yPct}%`,
@@ -187,7 +187,7 @@ export const CanvasFeedbackCard: React.FC<CanvasFeedbackCardProps> = ({
               />
             ) : (
               <span
-                className="absolute -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[var(--rok-blue-accent)] border-2 border-white shadow-sm ring-2 ring-[var(--rok-blue-accent)]/30"
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-[var(--rok-accent)] border-2 border-[var(--rok-accent-text)] shadow-sm ring-2 ring-[var(--rok-accent)]/30"
                 style={{ left: `${feedback.xPct}%`, top: `${feedback.yPct}%` }}
               />
             )}
@@ -196,7 +196,7 @@ export const CanvasFeedbackCard: React.FC<CanvasFeedbackCardProps> = ({
 
         <div className="min-w-0 flex-1 space-y-2">
           {feedback.quotedText && (
-            <div className="px-2 py-1 rounded-[8px] bg-[var(--rok-bg-surface-2)] border-l-2 border-[var(--rok-blue-accent)] text-[11.5px] text-[var(--rok-text-secondary)] italic truncate">
+            <div className="px-2 py-1 rounded-[8px] bg-[var(--rok-bg-surface-2)] border-l-2 border-[var(--rok-accent)] text-[11.5px] text-[var(--rok-text-secondary)] italic truncate">
               “{feedback.quotedText}”
             </div>
           )}
@@ -227,7 +227,7 @@ export const CanvasFeedbackCard: React.FC<CanvasFeedbackCardProps> = ({
             )}
             {hasCoords && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10.5px] font-mono text-[var(--rok-text-muted)]">
-                <MapPin className="w-2.5 h-2.5 text-[var(--rok-blue-accent)]" />
+                <MapPin className="w-2.5 h-2.5 text-[var(--rok-text-primary)]" />
                 <span>
                   {feedback.xPct!.toFixed(1)}%, {feedback.yPct!.toFixed(1)}%
                 </span>

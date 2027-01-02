@@ -89,7 +89,7 @@ export const ShortcutsDialog: React.FC = () => {
       >
         <div className="px-5 py-3.5 border-b border-[var(--rok-border-subtle)] flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-[15px]">
-            <Keyboard className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            <Keyboard className="w-4 h-4 text-[var(--rok-text-primary)]" />
             <span>{bi('键盘快捷键', 'Keyboard Shortcuts', lang)}</span>
           </div>
           <button

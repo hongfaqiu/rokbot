@@ -2306,7 +2306,8 @@ private fun UnreadJumpPill(
 ) {
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
-    val bgColor = if (target.isAttention) colors.warning else colors.blueAccent
+    val bgColor = if (target.isAttention) colors.warning else colors.accent
+    val fgColor = if (target.isAttention) Color.White else colors.accentText
     val label = when {
         target.isAttention -> if (isZh) "${target.count} 项待处理" else if (target.count == 1) "Needs attention" else "${target.count} need attention"
         else -> if (isZh) "${target.count} 条未读" else "${target.count} unread"
@@ -2325,7 +2326,7 @@ private fun UnreadJumpPill(
         ) {
             Text(
                 text = label,
-                color = Color.White,
+                color = fgColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1
@@ -2334,7 +2335,7 @@ private fun UnreadJumpPill(
             Icon(
                 imageVector = if (target.isAbove) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                tint = Color.White,
+                tint = fgColor,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -2597,7 +2598,7 @@ private fun HomeOfflineCard(
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = tr("诊断", "Diag"),
-                        color = colors.blueAccent,
+                        color = colors.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
@@ -2625,7 +2626,7 @@ private fun HomeOfflineCard(
                 ) {
                     Text(
                         text = tr("运行诊断", "Run Diagnostics"),
-                        color = colors.blueAccent,
+                        color = colors.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
@@ -2686,7 +2687,7 @@ private fun HomeBanners(
                 )
                 Text(
                     text = tr("去配置", "Configure"),
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -4485,11 +4486,11 @@ private fun CreateSectionSheet(
                                     modifier = Modifier
                                         .size(24.dp)
                                         .clip(CircleShape)
-                                        .background(if (picked) colors.blueAccent else colors.bgSurface2),
+                                        .background(if (picked) colors.accent else colors.bgSurface2),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (picked) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -4567,7 +4568,7 @@ private fun MoveToGroupSheet(
                 InsetNavRow(
                     title = tr("新建分组并移入…", "New section & move…"),
                     leadingIcon = Icons.Rounded.Add,
-                    titleColor = colors.blueAccent,
+                    titleColor = colors.textPrimary,
                     onClick = onCreateNewSection
                 )
             }
@@ -4668,7 +4669,7 @@ private fun HiddenBotsSheet(
                                 }
                             }
                             TextButton(onClick = { onUnhide(agent) }) {
-                                Text(tr("恢复显示", "Unhide"), color = colors.blueAccent, fontWeight = FontWeight.SemiBold)
+                                Text(tr("恢复显示", "Unhide"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -4796,7 +4797,7 @@ private fun FailedSendsSheet(
                                         reload()
                                     }
                                 }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = tr("重试", "Retry"), tint = colors.blueAccent)
+                                    Icon(Icons.Rounded.Refresh, contentDescription = tr("重试", "Retry"), tint = colors.textPrimary)
                                 }
                                 IconButton(onClick = {
                                     haptics.tick()

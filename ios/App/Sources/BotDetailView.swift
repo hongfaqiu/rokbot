@@ -2824,7 +2824,7 @@ private struct RoutineDetailView: View {
                         HStack(spacing: 8) {
                             Image(systemName: unattendedPolicy == .allowAll ? "exclamationmark.triangle.fill" : "checkmark.shield")
                                 .font(.system(size: 15))
-                                .foregroundStyle(unattendedPolicy == .allowAll ? p.warning : p.blueAccent)
+                                .foregroundStyle(unattendedPolicy == .allowAll ? p.warning : p.textPrimary)
                             Text(unattendedPolicy.label(isChinese: L10n.isChinese, isAdmin: isAdminRole))
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(p.textPrimary)

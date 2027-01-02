@@ -536,7 +536,7 @@ const JsonTreeNode: React.FC<{ label?: string; value: unknown; depth?: number }>
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="inline-flex items-center gap-1 py-0.5 text-left hover:text-[var(--rok-blue-accent)] cursor-pointer"
+        className="inline-flex items-center gap-1 py-0.5 text-left hover:text-[var(--rok-text-primary)] cursor-pointer"
       >
         {expanded ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
         {label !== undefined && (
@@ -849,7 +849,7 @@ export const AudioNowPlayingModal: React.FC<{
               setVolume(v);
               if (audioRef.current) audioRef.current.volume = v;
             }}
-            className="flex-1 accent-[var(--rok-blue-accent)]"
+            className="flex-1 accent-[var(--rok-accent)]"
           />
           <button
             type="button"
@@ -1743,7 +1743,7 @@ const ImageFanPileInner: React.FC<{
                 ...(isFront ? { WebkitTouchCallout: 'none' } : undefined),
               }}
               className={`absolute inset-2 rounded-[16px] overflow-hidden border-2 border-[var(--rok-bg-paper)] shadow-md bg-[var(--rok-bg-card)] transition-transform duration-200 cursor-zoom-in focus:outline-none hover:scale-[1.02] select-none ${
-                isFront && activeMenuIndex === safeFront ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+                isFront && activeMenuIndex === safeFront ? 'ring-2 ring-[var(--rok-accent)]' : ''
               }`}
             >
               {src ? (
@@ -1851,7 +1851,7 @@ const ImageFanPileInner: React.FC<{
                 onPointerUp={gridLongPress.onPointerUp}
                 onPointerCancel={gridLongPress.onPointerCancel}
                 className={`w-full aspect-square rounded-[12px] overflow-hidden border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] cursor-zoom-in hover:opacity-90 transition select-none ${
-                  activeMenuIndex === idx ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+                  activeMenuIndex === idx ? 'ring-2 ring-[var(--rok-accent)]' : ''
                 }`}
               >
                 {src ? (

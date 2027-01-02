@@ -1322,7 +1322,7 @@ internal fun HomeSearchOverlay(
                                 fontWeight = FontWeight.Normal,
                                 platformStyle = PlatformTextStyle(includeFontPadding = false)
                             ),
-                            cursorBrush = SolidColor(colors.blueAccent),
+                            cursorBrush = SolidColor(colors.textPrimary),
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.None,
                                 autoCorrectEnabled = false,
@@ -1915,14 +1915,14 @@ private fun SearchCoverageNoteRow(
                 Icon(
                     imageVector = Icons.Rounded.History,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(17.dp)
                 )
             }
             Spacer(Modifier.width(8.dp))
             Text(
                 text = if (isLoading) tr("正在搜索更早的消息…", "Searching older…") else tr("搜索更早的消息", "Search older"),
-                color = if (isLoading) colors.textMuted else colors.blueAccent,
+                color = if (isLoading) colors.textMuted else colors.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -2187,7 +2187,7 @@ private fun SearchSettingResultRow(
                     text = buildHighlightedText(
                         text = title,
                         query = query,
-                        highlightColor = colors.blueAccent,
+                        highlightColor = colors.textPrimary,
                         normalColor = colors.textPrimary,
                         highlightWeight = FontWeight.Bold
                     ),

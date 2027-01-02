@@ -89,7 +89,7 @@ function statusBadgeTone(status?: string): string {
   if (/^(fail|failed|error|errored|rejected|aborted|timeout|timed_out|cancelled|canceled)$/.test(s)) {
     return 'bg-[var(--rok-danger)]/12 text-[var(--rok-danger)]';
   }
-  return 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]';
+  return 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]';
 }
 
 export interface InboundWebhookCardProps {

@@ -183,12 +183,12 @@ struct CalendarEventCardView: View {
         RichCardShell(palette: palette) {
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.blueAccent.opacity(0.14))
+                    .fill(palette.bgSurface2)
                     .frame(width: 34, height: 34)
                     .overlay(
                         Image(systemName: "calendar")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(palette.blueAccent)
+                            .foregroundStyle(palette.textPrimary)
                     )
                 VStack(alignment: .leading, spacing: 3) {
                     Text(data.title)
@@ -205,10 +205,10 @@ struct CalendarEventCardView: View {
                 if let status = data.status, !status.isEmpty {
                     Text(status)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.blueAccent)
+                        .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(palette.blueAccent.opacity(0.12))
+                        .background(palette.bgSurface2)
                         .clipShape(Capsule())
                 }
             }
@@ -270,10 +270,10 @@ struct CalendarEventCardView: View {
                     } label: {
                         Label(L10n.t("打开", "Open"), systemImage: "arrow.up.right")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.blueAccent)
+                            .foregroundStyle(palette.textPrimary)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(palette.blueAccent.opacity(0.12))
+                            .background(palette.bgSurface2)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -293,10 +293,10 @@ struct DraftMessageCardView: View {
             HStack(spacing: 8) {
                 Image(systemName: "envelope.open.fill")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                 Text(data.channel)
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                 if !data.recipient.isEmpty {
                     Text("→ \(data.recipient)")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -340,10 +340,10 @@ struct DraftMessageCardView: View {
                 } label: {
                     Label(copied ? L10n.t("已复制草稿", "Copied") : L10n.t("复制草稿", "Copy draft"), systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(copied ? palette.success : palette.blueAccent)
+                        .foregroundStyle(copied ? palette.success : palette.textPrimary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background((copied ? palette.success : palette.blueAccent).opacity(0.12))
+                        .background(copied ? palette.success.opacity(0.12) : palette.bgSurface2)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -513,9 +513,9 @@ struct ReceiptCommerceCardView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: iconName)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                     .frame(width: 30, height: 30)
-                    .background(palette.blueAccent.opacity(0.12))
+                    .background(palette.bgSurface2)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(data.title)
@@ -531,10 +531,10 @@ struct ReceiptCommerceCardView: View {
                 if let status = data.status, !status.isEmpty {
                     Text(status)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.blueAccent)
+                        .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(palette.blueAccent.opacity(0.12))
+                        .background(palette.bgSurface2)
                         .clipShape(Capsule())
                 }
             }
@@ -606,7 +606,7 @@ struct TravelPlaceCardView: View {
             HStack(spacing: 8) {
                 Image(systemName: headerIcon)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(data.title)
                         .font(.system(size: 14.5, weight: .semibold))
@@ -661,7 +661,7 @@ struct TravelPlaceCardView: View {
                                 } label: {
                                     Image(systemName: "arrow.up.right.circle.fill")
                                         .font(.system(size: 15))
-                                        .foregroundStyle(palette.blueAccent)
+                                        .foregroundStyle(palette.textPrimary)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -709,7 +709,7 @@ struct XPostCardView: View {
                         if data.verified {
                             Image(systemName: "checkmark.seal.fill")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(palette.blueAccent)
+                                .foregroundStyle(palette.textPrimary)
                         }
                     }
                     if !data.handle.isEmpty {
@@ -811,7 +811,7 @@ struct McpAppCardView: View {
             HStack(spacing: 8) {
                 Image(systemName: "puzzlepiece.extension.fill")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(data.title)
                         .font(.system(size: 14.5, weight: .semibold))
@@ -866,10 +866,10 @@ struct McpAppCardView: View {
                     } label: {
                         Label(L10n.t("打开应用", "Open App"), systemImage: "arrow.up.right")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.blueAccent)
+                            .foregroundStyle(palette.textPrimary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(palette.blueAccent.opacity(0.12))
+                            .background(palette.bgSurface2)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -1166,7 +1166,7 @@ private func toneColor(_ tone: String?, palette: RokBotPalette) -> Color {
     case "danger", "caution": return .red
     case "important": return .purple
     case "info": return palette.blueAccent
-    default: return palette.blueAccent
+    default: return palette.textPrimary
     }
 }
 
@@ -1322,7 +1322,7 @@ private struct CardStepsListView: View {
     private func stepColor(_ status: String) -> Color {
         switch status {
         case "done": return palette.success
-        case "active": return palette.blueAccent
+        case "active": return palette.textPrimary
         case "warning": return .orange
         case "error": return .red
         default: return palette.textMuted
@@ -1378,7 +1378,7 @@ struct SummaryCardView: View {
                         HStack(alignment: .top, spacing: 6) {
                             Text("•")
                                 .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(palette.blueAccent)
+                                .foregroundStyle(palette.textPrimary)
                             Text(b.label.map { "\($0): \(b.text)" } ?? b.text)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(palette.textSecondary)
@@ -1409,10 +1409,10 @@ struct SummaryCardView: View {
                     } label: {
                         Label(urlAct.label, systemImage: "arrow.up.right")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.blueAccent)
+                            .foregroundStyle(palette.textPrimary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(palette.blueAccent.opacity(0.12))
+                            .background(palette.bgSurface2)
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -1453,10 +1453,10 @@ struct ComparisonCardView: View {
                             if opt.recommended || opt.badge != nil {
                                 Text(opt.badge ?? L10n.t("推荐", "Best"))
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(palette.blueAccent)
+                                    .foregroundStyle(palette.textPrimary)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(palette.blueAccent.opacity(0.14))
+                                    .background(palette.accent.opacity(palette.isDark ? 0.16 : 0.08))
                                     .clipShape(Capsule())
                             }
                         }
@@ -1479,11 +1479,11 @@ struct ComparisonCardView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(opt.recommended ? palette.blueAccent.opacity(0.08) : palette.bgSurface2)
+                    .background(opt.recommended ? palette.accent.opacity(palette.isDark ? 0.10 : 0.05) : palette.bgSurface2)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(opt.recommended ? palette.blueAccent.opacity(0.45) : palette.border, lineWidth: 0.75)
+                            .stroke(opt.recommended ? palette.accent.opacity(0.35) : palette.border, lineWidth: 0.75)
                     )
                 }
             }
@@ -1535,7 +1535,7 @@ struct StepsCardView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(palette.bgSurface2)
                     Capsule()
-                        .fill(palette.blueAccent)
+                        .fill(palette.accent)
                         .frame(width: max(4, geo.size.width * CGFloat(data.progressPct) / 100.0))
                 }
             }
@@ -1664,7 +1664,7 @@ struct BentoCardView: View {
                             HStack(alignment: .top, spacing: 6) {
                                 Text(ordered ? "\(idx + 1)." : "•")
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(palette.blueAccent)
+                                    .foregroundStyle(palette.textPrimary)
                                 Text(item.label.map { "\($0): \(item.text)" } ?? item.text)
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(palette.textSecondary)
@@ -1730,7 +1730,7 @@ struct HtmlCardView: View {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(data.title)
                         .font(.system(size: 13.5, weight: .semibold))
@@ -1772,7 +1772,7 @@ struct HtmlCardView: View {
                                 VStack(spacing: 6) {
                                     Image(systemName: "rectangle.and.hand.point.up.left")
                                         .font(.system(size: 20))
-                                        .foregroundStyle(palette.blueAccent)
+                                        .foregroundStyle(palette.textPrimary)
                                     Text(L10n.t("点按查看交互 HTML 卡片", "Tap to open interactive HTML card"))
                                         .font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(palette.textSecondary)
@@ -1912,7 +1912,7 @@ struct DocumentCardView: View {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(palette.blueAccent)
+                                .foregroundStyle(palette.textPrimary)
                                 .padding(.top, 2)
                             Text(h)
                                 .font(.system(size: 11.5))
@@ -1941,10 +1941,10 @@ struct DocumentCardView: View {
                             Text(L10n.t("预览 PDF", "Preview PDF"))
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(palette.accentText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(palette.blueAccent)
+                        .background(palette.accent)
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)

@@ -735,7 +735,7 @@ public class SuggestionsSettingsActivity extends Activity {
             row.setContentDescription("quick_phrase_row_" + i);
 
             ComposerSuggestionsOverlay.PhraseIconView icon = new ComposerSuggestionsOverlay.PhraseIconView(this);
-            icon.setStrokeColor(p.blueAccent);
+            icon.setStrokeColor(p.textPrimary);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(UiChrome.dp(this, 16), UiChrome.dp(this, 16));
             ilp.rightMargin = UiChrome.dp(this, 8);
             row.addView(icon, ilp);

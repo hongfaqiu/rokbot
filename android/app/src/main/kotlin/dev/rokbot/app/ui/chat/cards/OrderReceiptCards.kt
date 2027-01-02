@@ -53,14 +53,14 @@ fun OrderReceiptCards(
 
     RichCardShell(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(headerIcon, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(20.dp))
+            Icon(headerIcon, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(merchant, color = colors.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                 val sub = listOfNotNull(orderId?.let { "#$it" }, dateIso).joinToString(" · ")
                 if (sub.isNotBlank()) Text(sub, color = colors.textMuted, fontSize = 11.5.sp)
             }
             if (!status.isNullOrBlank()) {
-                StatusPill(label = status, color = colors.blueAccent)
+                StatusPill(label = status, color = colors.textSecondary)
             }
         }
 

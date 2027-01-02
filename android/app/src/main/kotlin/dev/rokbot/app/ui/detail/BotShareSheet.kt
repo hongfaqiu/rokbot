@@ -219,13 +219,13 @@ fun BotShareSheet(
                                 ) {
                                     Text(
                                         text = lastShareUrl!!,
-                                        color = colors.blueAccent,
+                                        color = colors.textPrimary,
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -341,7 +341,7 @@ fun BotShareSheet(
                                 }
                                 tpl.shareUrl?.let { url ->
                                     IconButton(onClick = { copyUrl(url) }) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制链接", "Copy link"), tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = tr("复制链接", "Copy link"), tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 TextButton(

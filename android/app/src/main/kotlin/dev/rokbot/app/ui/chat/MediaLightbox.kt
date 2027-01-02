@@ -1628,7 +1628,7 @@ fun MediaLightboxDialog(
                                                 when {
                                                     isBatchChecked -> Modifier.border(
                                                         width = 2.dp,
-                                                        color = Color(0xFF0A84FF),
+                                                        color = Color.White,
                                                         shape = RoundedCornerShape(10.dp)
                                                     )
                                                     selected -> Modifier.border(
@@ -1698,7 +1698,7 @@ fun MediaLightboxDialog(
                                                     .size(16.dp)
                                                     .clip(CircleShape)
                                                     .background(
-                                                        if (isBatchChecked) Color(0xFF0A84FF)
+                                                        if (isBatchChecked) Color.White
                                                         else Color.Black.copy(alpha = 0.5f)
                                                     )
                                                     .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape)
@@ -1707,7 +1707,7 @@ fun MediaLightboxDialog(
                                                     Icon(
                                                         Icons.Rounded.Check,
                                                         contentDescription = null,
-                                                        tint = Color.White,
+                                                        tint = Color(0xFF141414),
                                                         modifier = Modifier.size(11.dp)
                                                     )
                                                 }

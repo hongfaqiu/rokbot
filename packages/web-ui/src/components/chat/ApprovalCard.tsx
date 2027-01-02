@@ -498,7 +498,7 @@ const ApprovalCardInner: React.FC<{
           onClick={() => openComputerModal(agentId, { initialInteractive: true })}
           className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
         >
-          <Monitor className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+          <Monitor className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
           <span>{bi('打开云电脑', 'Open Cloud Computer', lang)}</span>
         </button>
       )}
@@ -641,7 +641,7 @@ const ApprovalCardInner: React.FC<{
                       }}
                       className="w-full px-3 py-2 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer transition border-t border-[var(--rok-border-subtle)] mt-1 pt-2"
                     >
-                      <div className="text-[13px] font-semibold text-[var(--rok-blue-accent)] flex items-center gap-1.5">
+                      <div className="text-[13px] font-semibold text-[var(--rok-text-primary)] flex items-center gap-1.5">
                         {allowAllOption.busy && <Loader2 className="w-3 h-3 animate-spin" />}
                         <span>
                           {bi(`全部允许 (${allowAllOption.count})`, `Allow all ${allowAllOption.count}`, lang)}

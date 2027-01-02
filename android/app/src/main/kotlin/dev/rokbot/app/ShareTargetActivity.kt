@@ -379,7 +379,7 @@ private fun ShareTargetSheetScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.InsertDriveFile,
                                         contentDescription = null,
-                                        tint = sand.linkText,
+                                        tint = colors.textPrimary,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -622,7 +622,7 @@ private fun ShareBotRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .background(if (selected) sand.blueAccent.copy(alpha = 0.08f) else Color.Transparent)
+            .background(if (selected) colors.accent.copy(alpha = 0.08f) else Color.Transparent)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -655,7 +655,7 @@ private fun ShareBotRow(
             Icon(
                 imageVector = Icons.Rounded.CheckCircle,
                 contentDescription = null,
-                tint = sand.blueAccent,
+                tint = colors.textPrimary,
                 modifier = Modifier.size(22.dp)
             )
         }

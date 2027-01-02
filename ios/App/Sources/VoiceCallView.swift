@@ -160,7 +160,7 @@ struct VoiceCallView: View {
 
     private var accentColor: Color {
         let p = RokBotPalette.forScheme(scheme)
-        return botTint.enabled ? botTint.strong : p.blueAccent
+        return botTint.enabled ? botTint.strong : p.accent
     }
 
     private var onAccentColor: Color {
@@ -2473,8 +2473,8 @@ struct VoiceCallTranscriptSheet: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = botTint.enabled ? botTint.strong : p.blueAccent
-        let onAccent = botTint.enabled ? botTint.onSolid : Color.white
+        let accent = botTint.enabled ? botTint.strong : p.accent
+        let onAccent = botTint.enabled ? botTint.onSolid : p.accentText
         let turns = dedupedTurns
 
         VStack(alignment: .leading, spacing: 0) {
@@ -2824,7 +2824,7 @@ private struct VoiceCallTransferSheet: View {
                                     } else {
                                         Image(systemName: "phone.arrow.up.right")
                                             .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(p.blueAccent)
+                                            .foregroundStyle(p.textPrimary)
                                     }
                                 }
                                 .padding(.vertical, 2)

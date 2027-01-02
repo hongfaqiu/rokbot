@@ -56,7 +56,7 @@ fun XCards(
 
         if (item.cardType == "x-account") {
             data.int("followersCount")?.let { count ->
-                Text(tr("$count 关注者", "$count followers"), color = colors.blueAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(tr("$count 关注者", "$count followers"), color = colors.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             }
         }
 

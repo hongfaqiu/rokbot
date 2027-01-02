@@ -198,9 +198,9 @@ function getToneVisual(tone?: CardTone): ToneVisual {
       return {
         bg: 'bg-[var(--rok-bg-surface-2)]/65',
         border: 'border-[var(--rok-hairline-ring)]',
-        accentText: 'text-[var(--rok-blue-accent)]',
+        accentText: 'text-[var(--rok-text-primary)]',
         badgeBg: 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]',
-        bar: 'bg-[var(--rok-blue-accent)]',
+        bar: 'bg-[var(--rok-accent)]',
         Icon: Sparkles,
       };
   }
@@ -275,7 +275,7 @@ const BulletList: React.FC<{ items: CardBulletItem[]; ordered?: boolean }> = ({ 
         const text = typeof item === 'string' ? item : item.text;
         return (
           <div key={idx} className="flex items-start gap-2 text-[12.5px] leading-snug text-[var(--rok-text-secondary)]">
-            <span className="mt-[2px] text-[11px] font-semibold text-[var(--rok-blue-accent)] shrink-0 tabular-nums">
+            <span className="mt-[2px] text-[11px] font-semibold text-[var(--rok-text-primary)] shrink-0 tabular-nums">
               {ordered ? `${idx + 1}.` : '•'}
             </span>
             <span className="min-w-0">
@@ -316,7 +316,7 @@ const ActionRow: React.FC<{ items: CardActionItem[] }> = ({ items }) => {
           act.style === 'primary'
             ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] font-semibold'
             : act.style === 'ghost'
-              ? 'bg-transparent text-[var(--rok-blue-accent)] hover:bg-[var(--rok-bg-surface-2)] font-medium'
+              ? 'bg-transparent text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] font-medium'
               : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] border border-[var(--rok-hairline-ring)] font-medium';
         if (safeUrl) {
           return (
@@ -360,7 +360,7 @@ const StepRows: React.FC<{ items: CardStepItem[] }> = ({ items }) => (
         status === 'done' ? (
           <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
         ) : status === 'active' ? (
-          <Loader2 className="w-4 h-4 text-[var(--rok-blue-accent)] animate-spin shrink-0" />
+          <Loader2 className="w-4 h-4 text-[var(--rok-text-primary)] animate-spin shrink-0" />
         ) : status === 'warning' ? (
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
         ) : status === 'error' ? (
@@ -479,7 +479,7 @@ export const ComparisonCard: React.FC<{
               key={opt.id || `${opt.name}-${idx}`}
               className={`rounded-[14px] p-3 border space-y-1.5 ${
                 opt.recommended
-                  ? 'border-[var(--rok-blue-accent)]/60 bg-blue-500/[0.05] dark:bg-blue-400/[0.08]'
+                  ? 'border-[var(--rok-accent)]/35 bg-[var(--rok-accent)]/[0.05] dark:bg-[var(--rok-accent)]/[0.08]'
                   : 'border-[var(--rok-hairline-ring)] bg-[var(--rok-bg-surface-2)]/55'
               }`}
             >
@@ -489,7 +489,7 @@ export const ComparisonCard: React.FC<{
                   {opt.subtitle && <div className="text-[11px] text-[var(--rok-text-muted)]">{opt.subtitle}</div>}
                 </div>
                 {(opt.badge || opt.recommended) && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--rok-blue-accent)]/14 text-[var(--rok-blue-accent)] shrink-0">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] shrink-0">
                     {opt.badge || bi('推荐', 'Best', lang)}
                   </span>
                 )}
@@ -604,7 +604,7 @@ export const StepsCard: React.FC<{
         </span>
       </div>
       <div className="h-1.5 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
-        <div className="h-full rounded-full bg-[var(--rok-blue-accent)] transition-all" style={{ width: `${pct}%` }} />
+        <div className="h-full rounded-full bg-[var(--rok-accent)] transition-all" style={{ width: `${pct}%` }} />
       </div>
       <StepRows items={steps} />
       {data.footer && (

@@ -112,7 +112,7 @@ export const PopoutWorkbenchShell: React.FC<PopoutWorkbenchShellProps> = ({
             title={pinned ? bi('取消置顶', 'Unpin window', lang) : bi('置顶悬浮', 'Pin on top', lang)}
             className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition ${
               pinned
-                ? 'border-[var(--rok-blue-accent)]/40 bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                ? 'border-[var(--rok-accent)]/35 bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                 : 'border-[var(--rok-border)] bg-[var(--rok-bg-paper)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]'
             }`}
           >

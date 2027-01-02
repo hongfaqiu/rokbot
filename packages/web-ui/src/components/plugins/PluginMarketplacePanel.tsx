@@ -1195,7 +1195,7 @@ export const PluginMarketplacePanel: React.FC = () => {
                           data-testid={`plugin-upgrade-${item.id}`}
                           disabled={busyId === item.id}
                           onClick={() => void handleUpgrade(item.id, item.registryUrl)}
-                          className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] border border-[var(--rok-blue-accent)]/30 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] border border-[var(--rok-accent)]/30 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                         >
                           <span>{bi(`升级 v${item.version}`, `Update v${item.version}`, lang)}</span>
                         </button>

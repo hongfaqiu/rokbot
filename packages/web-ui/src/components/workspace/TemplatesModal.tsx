@@ -282,7 +282,7 @@ export const TemplatesModal: React.FC = () => {
           className="p-3.5 rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/50 space-y-2.5"
         >
           <div className="text-[12.5px] font-semibold flex items-center gap-1.5">
-            <Share2 className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+            <Share2 className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
             <span>{bi('导出当前 Bot 为模板', 'Export Bot as Template', lang)}</span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -336,7 +336,7 @@ export const TemplatesModal: React.FC = () => {
                 >
                   <div className="min-w-0">
                     <div className="text-[13.5px] font-semibold truncate flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0" />
                       <span className="truncate">{t.name}</span>
                     </div>
                     {t.description && (
@@ -376,7 +376,7 @@ export const TemplatesModal: React.FC = () => {
           {importUrl && (
             <div
               data-testid="template-import-url-banner"
-              className="p-2.5 rounded-[10px] border border-[var(--rok-blue-accent)]/30 bg-[var(--rok-blue-accent)]/8 space-y-2 text-[12px]"
+              className="p-2.5 rounded-[10px] border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] space-y-2 text-[12px]"
             >
               <div className="text-[var(--rok-text-primary)] font-medium">
                 {bi(
@@ -419,7 +419,7 @@ export const TemplatesModal: React.FC = () => {
           {pendingImportId && (
             <div
               data-testid="template-import-deeplink-banner"
-              className="p-2.5 rounded-[10px] border border-[var(--rok-blue-accent)]/30 bg-[var(--rok-blue-accent)]/8 flex items-center justify-between gap-2 text-[12px]"
+              className="p-2.5 rounded-[10px] border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] flex items-center justify-between gap-2 text-[12px]"
             >
               <span className="truncate text-[var(--rok-text-primary)]">
                 {bi(`待导入模板 ID: ${pendingImportId}`, `Pending template ID: ${pendingImportId}`, lang)}

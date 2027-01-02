@@ -144,7 +144,7 @@ struct FilePreviewSheet: View {
                                 MarkdownRenderer(
                                     text: textContent ?? "",
                                     textColor: p.textPrimary,
-                                    accentColor: p.blueAccent,
+                                    accentColor: p.textPrimary,
                                     surfaceColor: p.bgSurface2,
                                     borderColor: p.border
                                 )
@@ -244,7 +244,7 @@ struct FilePreviewSheet: View {
                 showQuickLook = true
             }
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(p.blueAccent)
+            .foregroundStyle(p.textPrimary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -934,10 +934,10 @@ private struct OfficeDocumentPreviewer: View {
             HStack(spacing: 10) {
                 Text(kind.shortBadge)
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(palette.blueAccent.opacity(0.12))
+                    .background(palette.bgSurface2)
                     .clipShape(Capsule())
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -1338,9 +1338,9 @@ struct PagePreviewFooter: View {
         HStack(spacing: 10) {
             Image(systemName: "sparkles.rectangle.stack")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(palette.blueAccent)
+                .foregroundStyle(palette.textPrimary)
                 .frame(width: 32, height: 32)
-                .background(palette.blueAccent.opacity(0.12))
+                .background(palette.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
             VStack(alignment: .leading, spacing: 1) {

@@ -136,7 +136,7 @@ export const NewGroupDialog: React.FC = () => {
               </div>
 
               {/* Searchable member filter */}
-              <div className="mb-2 flex items-center gap-2 h-9 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] focus-within:ring-2 focus-within:ring-[var(--rok-blue-accent)]">
+              <div className="mb-2 flex items-center gap-2 h-9 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] focus-within:ring-2 focus-within:ring-[var(--rok-text-primary)]/25">
                 <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
                 <input
                   data-testid="new-group-member-search"
@@ -271,7 +271,7 @@ export const NewGroupDialog: React.FC = () => {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={bi('例如：产品研发组', 'e.g. Engineering Squad', lang)}
-                className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+                className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-text-primary)]/25"
               />
             </div>
 

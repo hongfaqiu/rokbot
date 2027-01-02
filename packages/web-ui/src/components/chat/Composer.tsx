@@ -2573,7 +2573,7 @@ const ComposerInner: React.FC<ComposerProps> = ({
       className={`mx-auto w-full ${
         compact ? 'px-2.5 pb-2.5 pt-1.5' : 'max-w-[800px] px-4 sm:px-6 pb-3.5 pt-2'
       } relative transition-colors ${
-        dragOverComposer ? 'bg-[var(--rok-blue-accent)]/8 rounded-t-[20px]' : ''
+        dragOverComposer ? 'bg-[var(--rok-accent)]/8 rounded-t-[20px]' : ''
       }`}
     >
       {/* Zero-jitter floating overlays anchored above composer (position: absolute; bottom: 100%) */}
@@ -2719,7 +2719,7 @@ const ComposerInner: React.FC<ComposerProps> = ({
                           type="button"
                           data-testid="suggestion-preview-send"
                           onClick={() => sendSuggestionDirectly(previewChip)}
-                          className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white text-[11px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer transition-opacity"
+                          className="h-6 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer transition-opacity"
                         >
                           <ArrowUp className="w-3 h-3" />
                           <span>{bi('立即发送', 'Send now', lang)}</span>
@@ -2915,14 +2915,14 @@ const ComposerInner: React.FC<ComposerProps> = ({
                               }}
                               className={`rok-chip-in h-[26px] max-w-[260px] sm:max-w-[300px] px-2.5 rounded-full whitespace-nowrap shrink-0 border text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
                                 isFilled || isPreviewing
-                                  ? 'bg-[#EBF4FF] border-[#1D6CE0] text-[#1D6CE0] ring-1 ring-[#1D6CE0]/25 dark:bg-[#1D6CE0]/22 dark:border-[#7AB8FF] dark:text-[#7AB8FF]'
+                                  ? 'bg-[var(--rok-accent)]/10 border-[var(--rok-accent)]/38 text-[var(--rok-text-primary)] ring-1 ring-[var(--rok-accent)]/18 dark:bg-[var(--rok-accent)]/16 dark:border-[var(--rok-accent)]/44 dark:ring-[var(--rok-accent)]/22'
                                   : isPhrase
-                                    ? 'bg-[#EBF4FF] border-[#D6E8FF] text-[#1D6CE0] hover:bg-[#DCEBFF] dark:bg-[#1D6CE0]/18 dark:border-[#1D6CE0]/30 dark:text-[#7AB8FF] dark:hover:bg-[#1D6CE0]/26'
+                                    ? 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
                                     : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
                               }`}
                             >
                               {isFilled ? (
-                                <Check className="w-3 h-3 shrink-0 text-[var(--rok-blue-accent)]" />
+                                <Check className="w-3 h-3 shrink-0 text-[var(--rok-text-primary)]" />
                               ) : isPhrase ? (
                                 <Zap
                                   data-testid="suggestion-icon-bolt"
@@ -3128,18 +3128,18 @@ const ComposerInner: React.FC<ComposerProps> = ({
                           }}
                           className={`group/opt w-full px-2 py-1.5 rounded-[9px] flex items-start gap-2 text-left cursor-pointer transition-colors ${
                             isFilled
-                              ? 'bg-[#EBF4FF] text-[#1D6CE0] dark:bg-[#1D6CE0]/22 dark:text-[#7AB8FF]'
+                              ? 'bg-[var(--rok-accent)]/10 text-[var(--rok-text-primary)] font-medium dark:bg-[var(--rok-accent)]/16'
                               : isHighlighted
                                 ? 'bg-[#1c1c1c0f] dark:bg-white/12'
                                 : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/8'
                           }`}
                         >
                           {isFilled ? (
-                            <Check className="w-3.5 h-3.5 mt-[2.5px] shrink-0 text-[var(--rok-blue-accent)]" />
+                            <Check className="w-3.5 h-3.5 mt-[2.5px] shrink-0 text-[var(--rok-text-primary)]" />
                           ) : isPhrase ? (
                             <Zap
                               data-testid="suggestion-icon-bolt"
-                              className="w-3.5 h-3.5 mt-[2.5px] shrink-0 text-[#1D6CE0] dark:text-[#7AB8FF]"
+                              className="w-3.5 h-3.5 mt-[2.5px] shrink-0 text-[var(--rok-text-primary)]"
                             />
                           ) : (
                             <Sparkles
@@ -3223,7 +3223,7 @@ const ComposerInner: React.FC<ComposerProps> = ({
                   >
                     <span className="flex items-center gap-2 font-medium min-w-0">
                       {m.kind === 'everyone' ? (
-                        <span className="w-[22px] h-[22px] rounded-full bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+                        <span className="w-[22px] h-[22px] rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] flex items-center justify-center shrink-0">
                           <Users className="w-3.5 h-3.5" />
                         </span>
                       ) : (
@@ -3372,7 +3372,7 @@ const ComposerInner: React.FC<ComposerProps> = ({
             </>
           ) : dictationTranscribing ? (
             <div className="flex items-center gap-2 text-[var(--rok-text-secondary)]">
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-primary)]" />
               <span>{bi('正在转写语音…', 'Transcribing voice…', lang)}</span>
             </div>
           ) : (
@@ -3387,7 +3387,7 @@ const ComposerInner: React.FC<ComposerProps> = ({
                     <span
                       key={idx}
                       style={{ height: `${Math.round(4 + lvl * 14)}px` }}
-                      className="w-[2.5px] rounded-full bg-[var(--rok-blue-accent)] transition-[height] duration-75"
+                      className="w-[2.5px] rounded-full bg-[var(--rok-accent)] transition-[height] duration-75"
                     />
                   ))}
                 </div>
@@ -3723,7 +3723,7 @@ const ComposerInner: React.FC<ComposerProps> = ({
                 }}
                 className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
               >
-                <ImageIcon className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+                <ImageIcon className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
                 <span className="text-[var(--rok-text-primary)]">{bi('照片或视频', 'Photo or video', lang)}</span>
               </button>
               <button

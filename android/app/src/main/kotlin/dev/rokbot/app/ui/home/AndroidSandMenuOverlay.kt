@@ -690,7 +690,7 @@ internal fun AndroidSandMenuOverlay(
                                     SandMenuRow(
                                         label = tr("其他 Bot（不分组）", "All Bots (Ungrouped)"),
                                         icon = if (currentSectionId == null) Icons.Rounded.Check else Icons.Rounded.ViewAgenda,
-                                        tint = if (currentSectionId == null) colors.blueAccent else colors.textPrimary,
+                                        tint = if (currentSectionId == null) colors.textPrimary else colors.textPrimary,
                                         enabled = !isExiting,
                                         onClick = {
                                             haptics.menuSelect()
@@ -703,7 +703,7 @@ internal fun AndroidSandMenuOverlay(
                                         SandMenuRow(
                                             label = sec.displayTitle.ifBlank { sec.id },
                                             icon = if (selected) Icons.Rounded.Check else Icons.Rounded.BookmarkBorder,
-                                            tint = if (selected) colors.blueAccent else colors.textPrimary,
+                                            tint = if (selected) colors.textPrimary else colors.textPrimary,
                                             enabled = !isExiting,
                                             onClick = {
                                                 haptics.menuSelect()
@@ -715,7 +715,7 @@ internal fun AndroidSandMenuOverlay(
                                     SandMenuRow(
                                         label = tr("新建分组并移入…", "New section…"),
                                         icon = Icons.Rounded.Add,
-                                        tint = colors.blueAccent,
+                                        tint = colors.textPrimary,
                                         enabled = !isExiting,
                                         onClick = {
                                             haptics.menuSelect()
@@ -1030,7 +1030,7 @@ private fun SandMenuRow(
             Spacer(Modifier.width(10.dp))
             Text(
                 text = badgeText,
-                color = colors.blueAccent,
+                color = colors.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1

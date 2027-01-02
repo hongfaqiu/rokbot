@@ -516,7 +516,7 @@ struct PairingView: View {
                     } label: {
                         Label(L10n.t("添加账号", "Add account"), systemImage: "plus")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(p.blueAccent)
+                            .foregroundStyle(p.textPrimary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -610,7 +610,7 @@ struct PairingView: View {
             if keepPreviousAccount && session.isPaired {
                 HStack(spacing: 8) {
                     Image(systemName: "person.badge.plus")
-                        .foregroundStyle(p.blueAccent)
+                        .foregroundStyle(p.textPrimary)
                     Text(L10n.t("正在添加其他账号，当前账号凭证将保留。", "Adding another account — your current account stays saved."))
                         .font(.system(size: 12.5))
                         .foregroundStyle(p.textSecondary)

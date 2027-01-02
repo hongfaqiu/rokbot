@@ -1787,7 +1787,7 @@ private fun ChatJumpToUnreadPillSlot(
             onClick = onJumpToUnread,
             shape = RoundedCornerShape(RokBotRadius.pill),
             color = colors.bgCard.copy(alpha = 0.94f),
-            border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.40f)),
+            border = BorderStroke(RokBotSize.border, colors.border),
             shadowElevation = 4.dp
         ) {
             Row(
@@ -1798,12 +1798,12 @@ private fun ChatJumpToUnreadPillSlot(
                 Icon(
                     imageVector = Icons.Rounded.ArrowUpward,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
                     text = tr("跳到未读消息", "Jump to unread"),
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -6776,7 +6776,7 @@ fun ChatScreen(
                             selectTextContent = null
                             Toast.makeText(context, trZh(isZh, "已复制全文", "Copied all"), Toast.LENGTH_SHORT).show()
                         }) {
-                            Text(tr("复制全部", "Copy all"), color = colors.blueAccent)
+                            Text(tr("复制全部", "Copy all"), color = colors.textPrimary)
                         }
                     },
                     dismissButton = {
@@ -6816,7 +6816,7 @@ fun ChatScreen(
                                 RokBotHaptics.confirm(hostView)
                                 Toast.makeText(context, trZh(isZh, "已复制", "Copied"), Toast.LENGTH_SHORT).show()
                             }) {
-                                Text(tr("复制", "Copy"), color = colors.blueAccent)
+                                Text(tr("复制", "Copy"), color = colors.textPrimary)
                             }
                         }
                         HorizontalDivider(thickness = RokBotSize.divider, color = colors.border)
@@ -7046,7 +7046,7 @@ internal fun BackUnreadButton(
                         onJumpToFirstArrival()
                     },
                     shape = CircleShape,
-                    color = colors.blueAccent,
+                    color = colors.accent,
                     shadowElevation = 0.dp,
                     tonalElevation = 0.dp,
                     modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 18.dp)
@@ -7059,12 +7059,12 @@ internal fun BackUnreadButton(
                         Icon(
                             imageVector = Icons.Rounded.ArrowDownward,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = colors.accentText,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = if (isZh) "$arrivalCount 条新消息" else "$arrivalCount new",
-                            color = Color.White,
+                            color = colors.accentText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             style = TextStyle(fontFeatureSettings = "tnum")
@@ -8503,9 +8503,9 @@ private fun FloatingActivityProgressPopover(
     val badgeBg = if (state.needsAttention) {
         colors.warning.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
     } else {
-        colors.blueAccent.copy(alpha = if (colors.isDark) 0.20f else 0.11f)
+        colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)
     }
-    val badgeFg = if (state.needsAttention) colors.warning else colors.blueAccent
+    val badgeFg = if (state.needsAttention) colors.warning else colors.textPrimary
     val badgeLabel = when {
         planAwaitingApproval -> tr("待确认", "Review")
         state.goalStatus == "blocked" -> tr("受阻", "Blocked")
@@ -8556,7 +8556,7 @@ private fun FloatingActivityProgressPopover(
                 if (isAwaiting) {
                     Surface(
                         shape = RoundedCornerShape(99.dp),
-                        color = colors.blueAccent,
+                        color = colors.accent,
                         modifier = Modifier.clickable(enabled = actionBusy != "plan-approve") {
                             if (hapticsEnabled) RokBotHaptics.tick(hostView)
                             onPlanDecision("approve")
@@ -8564,7 +8564,7 @@ private fun FloatingActivityProgressPopover(
                     ) {
                         Text(
                             text = tr("批准", "Approve"),
-                            color = Color.White,
+                            color = colors.accentText,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -8724,10 +8724,10 @@ private fun FloatingActivityProgressPopover(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                LivePulseDot(color = colors.blueAccent)
+                                LivePulseDot(color = colors.textPrimary)
                                 Text(
                                     text = tr("主线程", "Main"),
-                                    color = colors.blueAccent,
+                                    color = colors.textPrimary,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -8812,7 +8812,7 @@ private fun FloatingActivityProgressPopover(
                                         )
                                     }
                                     val isAcp = worker.kind.equals("acp", ignoreCase = true)
-                                    val dotColor = if (isAcp) colors.semanticPurple else colors.blueAccent
+                                    val dotColor = if (isAcp) colors.semanticPurple else colors.textPrimary
                                     val safeWorkerTitle = if (TaskDescriptionFormatter.looksLikeCommandOrCode(worker.title)) {
                                         humanizeTaskStep(worker.title, isZh) ?: tr("后台任务", "Background task")
                                     } else {
@@ -8918,7 +8918,7 @@ private fun FloatingActivityProgressPopover(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            LivePulseDot(color = colors.blueAccent)
+                                            LivePulseDot(color = colors.textPrimary)
                                             Icon(
                                                 imageVector = Icons.Rounded.Terminal,
                                                 contentDescription = null,
@@ -8989,7 +8989,7 @@ private fun FloatingActivityProgressPopover(
                                 Icon(
                                     imageVector = Icons.Rounded.Flag,
                                     contentDescription = null,
-                                    tint = colors.blueAccent,
+                                    tint = colors.textPrimary,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
@@ -9006,7 +9006,7 @@ private fun FloatingActivityProgressPopover(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(99.dp),
-                                    color = if (isGoalActive) colors.bgCard else colors.blueAccent.copy(alpha = 0.14f),
+                                    color = if (isGoalActive) colors.bgCard else colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f),
                                     border = if (isGoalActive) BorderStroke(0.6.dp, colors.borderSubtle) else null,
                                     modifier = Modifier.clickable(enabled = actionBusy != "goal-$action") {
                                         if (hapticsEnabled) RokBotHaptics.tick(hostView)
@@ -9015,7 +9015,7 @@ private fun FloatingActivityProgressPopover(
                                 ) {
                                     Text(
                                         text = if (isGoalActive) tr("暂停", "Pause") else tr("恢复", "Resume"),
-                                        color = if (isGoalActive) colors.textPrimary else colors.blueAccent,
+                                        color = colors.textPrimary,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -9025,7 +9025,7 @@ private fun FloatingActivityProgressPopover(
                             if (ratio != null) {
                                 LinearProgressIndicator(
                                     progress = { ratio },
-                                    color = colors.blueAccent,
+                                    color = colors.accent,
                                     trackColor = colors.bgCard,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -9049,7 +9049,7 @@ private fun FloatingActivityProgressPopover(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            LivePulseDot(color = colors.blueAccent)
+                            LivePulseDot(color = colors.textPrimary)
                             Text(
                                 text = humanizeTaskStep(ap?.currentStep ?: ap?.title, isZh)
                                     ?: tr("正在思考并组织回复…", "Working on it…"),
@@ -9593,7 +9593,7 @@ private fun AgentExchangeSheet(
                     )
                 }
                 TextButton(onClick = onOpenPeerChat) {
-                    Text(tr("打开对话", "Open Chat"), color = colors.blueAccent, fontWeight = FontWeight.SemiBold)
+                    Text(tr("打开对话", "Open Chat"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                 }
             }
             HorizontalDivider(thickness = RokBotSize.divider, color = colors.borderSubtle)
@@ -9786,7 +9786,7 @@ private fun MultiSelectTopBar(
         TextButton(onClick = onToggleSelectAll) {
             Text(
                 text = if (allSelected) tr("清空", "Clear") else tr("全选", "Select all"),
-                color = colors.blueAccent
+                color = colors.textPrimary
             )
         }
         IconButton(onClick = onDeleteClick, enabled = selectedCount > 0) {
@@ -9867,7 +9867,7 @@ private fun MultiSelectBottomPill(
             ) {
                 Text(
                     text = if (allSelected) tr("清空", "Clear") else tr("全选", "All"),
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 12.5.sp
                 )
             }
@@ -10099,7 +10099,7 @@ private fun TranscriptEntryRowWrapper(
         if (showQuoteBadge) {
             Surface(
                 shape = CircleShape,
-                color = if (quotePastThreshold) colors.blueAccent else colors.bgSurface2,
+                color = if (quotePastThreshold) colors.accent else colors.bgSurface2,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 4.dp)
@@ -10117,7 +10117,7 @@ private fun TranscriptEntryRowWrapper(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Reply,
                         contentDescription = null,
-                        tint = if (quotePastThreshold) Color.White else colors.textSecondary,
+                        tint = if (quotePastThreshold) colors.accentText else colors.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -10470,11 +10470,11 @@ private fun TranscriptEntryRowWrapper(
                         .padding(end = 10.dp)
                         .size(22.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) colors.blueAccent else colors.bgSurface2),
+                        .background(if (isSelected) colors.accent else colors.bgSurface2),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isSelected) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(14.dp))
                     }
                 }
             }
@@ -10833,7 +10833,7 @@ private fun VoiceCallNudgePill(
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = colors.glassSurface,
-            border = BorderStroke(1.dp, colors.blueAccent.copy(alpha = 0.42f)),
+            border = BorderStroke(1.dp, colors.border),
             shadowElevation = 0.dp,
             tonalElevation = 0.dp,
             modifier = Modifier.rokBotSoftShadow(shapeRadiusDp = 22.dp)
@@ -10846,7 +10846,7 @@ private fun VoiceCallNudgePill(
                 Icon(
                     imageVector = Icons.Rounded.Call,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
@@ -10860,11 +10860,11 @@ private fun VoiceCallNudgePill(
                 Surface(
                     onClick = onJoin,
                     shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.blueAccent
+                    color = colors.accent
                 ) {
                     Text(
                         text = tr("加入", "Join"),
-                        color = Color.White,
+                        color = colors.accentText,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -10910,7 +10910,7 @@ private fun TtsSpeakingPill(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.blueAccent)
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.textPrimary)
                     } else {
                         IconButton(
                             onClick = onTogglePause,
@@ -10919,7 +10919,7 @@ private fun TtsSpeakingPill(
                             Icon(
                                 imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                                 contentDescription = if (paused) tr("继续", "Resume") else tr("暂停", "Pause"),
-                                tint = colors.blueAccent,
+                                tint = colors.textPrimary,
                                 modifier = Modifier.size(17.dp)
                             )
                         }
@@ -10960,7 +10960,7 @@ private fun TtsSpeakingPill(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                .background(colors.blueAccent)
+                                .background(colors.accent)
                         )
                     }
                 }

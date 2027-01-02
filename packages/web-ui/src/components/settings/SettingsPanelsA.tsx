@@ -2449,11 +2449,11 @@ export const ModelsSettingsPanel: React.FC = () => {
                                 {dispName}
                               </span>
                               {isDecisionProf ? (
-                                <span className="text-[10.5px] px-1.5 py-[1px] rounded-[6px] font-medium bg-[#0EA5E9]/12 text-[#0284C7] dark:bg-[#38BDF8]/20 dark:text-[#7DD3FC]">
+                                <span className="text-[10.5px] px-1.5 py-[1px] rounded-[6px] font-medium bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]">
                                   {isGateActive ? bi('决策门控', 'Gate', lang) : 'DECISION'}
                                 </span>
                               ) : (
-                                <span className="text-[10.5px] px-1.5 py-[1px] rounded-[6px] font-medium bg-[#4F46E5]/10 text-[#4F46E5] dark:bg-[#818CF8]/22 dark:text-[#C7D2FE]">
+                                <span className="text-[10.5px] px-1.5 py-[1px] rounded-[6px] font-medium bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]">
                                   {isActive ? bi('默认', 'Default', lang) : ctxLabel ?? '128K'}
                                 </span>
                               )}

@@ -603,7 +603,7 @@ export const AvatarPhotoCropperModal: React.FC<{
             value={zoom}
             aria-label={bi('缩放比例', 'Zoom', lang)}
             onChange={(e) => applyZoomWithFocus(Number(e.target.value))}
-            className="flex-1 accent-[var(--rok-blue-accent)]"
+            className="flex-1 accent-[var(--rok-accent)]"
           />
           <button
             type="button"

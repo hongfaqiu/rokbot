@@ -266,7 +266,7 @@ export const McpBridgeSettingsPanel: React.FC = () => {
       <section className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <Terminal className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+            <Terminal className="w-4 h-4 text-[var(--rok-text-primary)]" />
             <span className="text-[14px] font-bold text-[var(--rok-text-primary)]">
               {bi('统一 RokBot MCP 桥接中心', 'Unified RokBot MCP Bridge', lang)}
             </span>
@@ -344,7 +344,7 @@ export const McpBridgeSettingsPanel: React.FC = () => {
                           {bi('已接入', 'Connected', lang)}
                         </span>
                       ) : c.detected ? (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] font-semibold">
                           {bi('已检测到', 'Detected', lang)}
                         </span>
                       ) : (
@@ -420,7 +420,7 @@ export const McpBridgeSettingsPanel: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void copyText(snippet.cliCommand!, 'cli')}
-                      className="text-[11px] font-semibold text-[var(--rok-blue-accent)] shrink-0 cursor-pointer"
+                      className="text-[11px] font-semibold text-[var(--rok-text-primary)] shrink-0 cursor-pointer"
                     >
                       {bi('复制命令', 'Copy', lang)}
                     </button>
@@ -484,7 +484,7 @@ export const McpBridgeSettingsPanel: React.FC = () => {
                   }
                   className={`h-6 px-2 rounded-full text-[11px] font-medium cursor-pointer border transition ${
                     active
-                      ? 'border-[var(--rok-blue-accent)]/50 bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                      ? 'border-[var(--rok-accent)]/40 bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                       : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)]'
                   }`}
                 >
@@ -566,7 +566,7 @@ export const McpBridgeSettingsPanel: React.FC = () => {
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
                       {h.id}
                     </span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold shrink-0">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] font-semibold shrink-0">
                       {h.status}
                     </span>
                   </div>
@@ -651,7 +651,7 @@ export const McpBridgeSettingsPanel: React.FC = () => {
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
                       {ag.id}
                     </span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-medium">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] font-medium">
                       {ag.sandbox}
                     </span>
                     {ag.accessScope && (

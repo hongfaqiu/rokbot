@@ -160,7 +160,7 @@ struct ContextInspectorView: View {
 
     private func summaryCard(snap: ContextWindowSnapshot, activeWorker: ContextWorkerSnapshot? = nil, palette p: RokBotPalette) -> some View {
         let live = snap.source == "live" || snap.inFlight
-        let srcColor = (snap.compaction.compacting || isCompacting) ? p.warning : (live ? p.success : p.blueAccent)
+        let srcColor = (snap.compaction.compacting || isCompacting) ? p.warning : (live ? p.success : p.textSecondary)
         let hColor = healthColor(snap.health, palette: p)
 
         return RokBotCardGroup {

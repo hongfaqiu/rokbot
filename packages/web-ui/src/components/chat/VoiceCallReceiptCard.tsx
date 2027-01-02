@@ -611,7 +611,7 @@ export const VoiceCallReceiptCard: React.FC<{
           visualOpen
             ? 'rounded-[18px] bg-[#F5F5F7] dark:bg-[#1E1E20] border border-black/[0.06] dark:border-white/[0.08]'
             : 'rounded-[12px] bg-transparent border border-transparent'
-        } ${isHighlighted ? 'ring-2 ring-[var(--rok-blue-accent)] rok-anchor-highlight' : ''}`}
+        } ${isHighlighted ? 'ring-2 ring-[var(--rok-accent)] rok-anchor-highlight' : ''}`}
       >
         {/* Persistent morphing header pill <-> expanded card header */}
         <div
@@ -659,7 +659,7 @@ export const VoiceCallReceiptCard: React.FC<{
                   aria-pressed={feedbackRating === 'good'}
                   className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition ${
                     feedbackRating === 'good'
-                      ? 'text-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/12'
+                      ? 'text-[var(--rok-text-primary)] bg-[var(--rok-accent)]/12'
                       : 'text-[#8E8E93] hover:text-[var(--rok-text-primary)] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]'
                   }`}
                 >
@@ -772,7 +772,7 @@ export const VoiceCallReceiptCard: React.FC<{
                                 title={btnTitle}
                                 className={`w-[22px] h-[22px] rounded-full flex items-center justify-center transition cursor-pointer disabled:cursor-wait ${
                                   isPlaying
-                                    ? 'bg-[var(--rok-blue-accent)] text-white'
+                                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                                     : isError
                                       ? 'bg-[var(--rok-danger)]/20 text-[var(--rok-danger)]'
                                       : isUserTurn

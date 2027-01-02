@@ -191,8 +191,8 @@ fun InteractiveFormCard(
     val botTint = LocalBotTint.current
     val haptics = rememberRokBotHaptics()
     val scope = rememberCoroutineScope()
-    val accentColor = if (botTint.enabled) botTint.strong else sand.blueAccent
-    val onAccentColor = if (botTint.enabled) botTint.onSolid else Color.White
+    val accentColor = if (botTint.enabled) botTint.strong else colors.accent
+    val onAccentColor = if (botTint.enabled) botTint.onSolid else colors.accentText
 
     var localSubmittedSummary by remember(item.entryId) { mutableStateOf<String?>(null) }
     var localDismissed by remember(item.entryId) { mutableStateOf(false) }

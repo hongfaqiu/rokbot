@@ -1798,6 +1798,7 @@ private struct MinimalCodeBlockCard: View {
     }
 
     var body: some View {
+        let isMultiLine = code.contains("\n")
         let highlighted = highlightWithCleanroomTokenizer(code: code, lang: lang, palette: palette)
         let finalAttr = findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? highlighted
@@ -1809,31 +1810,32 @@ private struct MinimalCodeBlockCard: View {
             )
 
         VStack(alignment: .leading, spacing: 0) {
-            // Compact utility bar: language label + # (line numbers) + Wrap + Copy
-            HStack(spacing: 6) {
+            // Minimal compact utility bar: language label + optional # (line numbers) + wrap icon + copy icon
+            HStack(spacing: 4) {
                 if !lang.isEmpty {
                     Text(lang.lowercased())
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(palette.textMuted)
                 }
                 Spacer(minLength: 0)
 
-                Button {
-                    RokBotHaptics.tick()
-                    withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
-                        showLineNumbers.toggle()
+                if isMultiLine {
+                    Button {
+                        RokBotHaptics.tick()
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
+                            showLineNumbers.toggle()
+                        }
+                    } label: {
+                        Text("#")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(showLineNumbers ? palette.textPrimary : palette.textMuted)
+                            .frame(width: 22, height: 22)
+                            .background(showLineNumbers ? palette.accent.opacity(palette.isDark ? 0.14 : 0.08) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                } label: {
-                    Text("#")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(showLineNumbers ? palette.blueAccent : palette.textMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(showLineNumbers ? palette.blueAccent.opacity(0.14) : Color.clear)
-                        .clipShape(Capsule())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("切换行号", "Toggle line numbers"))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("切换行号", "Toggle line numbers"))
 
                 Button {
                     RokBotHaptics.tick()
@@ -1841,13 +1843,12 @@ private struct MinimalCodeBlockCard: View {
                         wordWrap.toggle()
                     }
                 } label: {
-                    Text("Wrap")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(wordWrap ? palette.blueAccent : palette.textMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(wordWrap ? palette.blueAccent.opacity(0.14) : Color.clear)
-                        .clipShape(Capsule())
+                    Image(systemName: "arrow.turn.down.left")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(wordWrap ? palette.textPrimary : palette.textMuted)
+                        .frame(width: 22, height: 22)
+                        .background(wordWrap ? palette.accent.opacity(palette.isDark ? 0.14 : 0.08) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.t("切换自动换行", "Toggle word wrap"))
@@ -1866,18 +1867,18 @@ private struct MinimalCodeBlockCard: View {
                     }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(copied ? palette.success : palette.textSecondary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(copied ? palette.success : palette.textMuted)
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 28, height: 26)
+                        .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(copied ? L10n.t("已复制", "Copied") : L10n.t("复制代码", "Copy code"))
             }
             .padding(.horizontal, 10)
-            .padding(.top, 5)
-            .padding(.bottom, 2)
+            .padding(.top, 3)
+            .padding(.bottom, 0)
 
             Group {
                 if wordWrap {
@@ -1889,9 +1890,9 @@ private struct MinimalCodeBlockCard: View {
                     }
                 }
             }
-            .padding(.bottom, 8)
+            .padding(.bottom, 7)
             .padding(.top, 2)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
         }
         .background(palette.bgCodeBlock)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

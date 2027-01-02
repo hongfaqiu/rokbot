@@ -228,7 +228,7 @@ export const SkillsPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
     <div data-testid="skills-panel" className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div className="text-[13px] font-semibold flex items-center gap-1.5">
-          <Sparkles className="w-4 h-4 text-[var(--rok-blue-accent)]" />
+          <Sparkles className="w-4 h-4 text-[var(--rok-text-primary)]" />
           <span>{bi('技能版本与审核队列', 'Skills Diff & Review Queue', lang)}</span>
         </div>
         <button
@@ -436,7 +436,7 @@ export const SkillsPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
               data-testid={`skill-item-${sk.id}`}
               className={`p-3 rounded-[14px] border bg-[var(--rok-bg-card)] flex items-center justify-between gap-2 transition-shadow ${
                 isHighlighted
-                  ? 'border-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-blue-accent)]/25'
+                  ? 'border-[var(--rok-accent)] ring-2 ring-[var(--rok-accent)]/20'
                   : 'border-[var(--rok-border-subtle)]'
               }`}
             >

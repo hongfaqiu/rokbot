@@ -329,7 +329,7 @@ fun CanvasScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
                                     Text(
                                         text = tr("复制链接", "Copy URL"),
                                         color = colors.textPrimary,

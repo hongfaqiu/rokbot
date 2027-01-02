@@ -685,9 +685,9 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                       key={dIdx}
                       className={`h-1.5 rounded-full transition-all duration-200 ${
                         dIdx === activeStepIndex
-                          ? 'w-3.5 bg-[var(--rok-blue-accent)]'
+                          ? 'w-3.5 bg-[var(--rok-accent)]'
                           : dIdx < activeStepIndex
-                            ? 'w-1.5 bg-[var(--rok-blue-accent)]/45'
+                            ? 'w-1.5 bg-[var(--rok-accent)]/45'
                             : 'w-1.5 bg-[var(--rok-border)]'
                       }`}
                     />
@@ -790,7 +790,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                         ? bi('其他回答（可选）…', 'Something else…', lang)
                         : bi('输入回答…', 'Type your reply…', lang)
                     }
-                    className="flex-1 min-w-0 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)] transition"
+                    className="flex-1 min-w-0 h-10 px-3.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-text-primary)]/40 transition"
                   />
                 </div>
               )}
@@ -894,7 +894,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                     placeholder={field.placeholder}
                     value={String(values[field.id] ?? '')}
                     onChange={(e) => setValues((v) => ({ ...v, [field.id]: e.target.value }))}
-                    className="w-full p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)]"
+                    className="w-full p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-text-primary)]/40"
                   />
                 ) : field.type === 'select' ? (
                   <RokBotSelect
@@ -956,7 +956,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                       step={extra.step ?? 1}
                       value={Number(values[field.id] ?? extra.min)}
                       onChange={(e) => setValues((v) => ({ ...v, [field.id]: Number(e.target.value) }))}
-                      className="flex-1 accent-[var(--rok-blue-accent)] cursor-pointer"
+                      className="flex-1 accent-[var(--rok-accent)] cursor-pointer"
                     />
                     <input
                       type="number"
@@ -993,7 +993,7 @@ export const InteractiveFormCard: React.FC<InteractiveFormCardProps> = ({ agentI
                         void handleFormSubmit(e);
                       }
                     }}
-                    className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-blue-accent)]"
+                    className="w-full h-10 px-3 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[14px] outline-none focus:border-[var(--rok-text-primary)]/40"
                   />
                 )}
               </div>

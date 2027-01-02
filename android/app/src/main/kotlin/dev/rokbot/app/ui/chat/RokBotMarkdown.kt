@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -2526,7 +2527,7 @@ private fun InlineBotAvatarView(
     val chipInk = when {
         isUserBubble -> bubbleTextColor
         hue != null -> hue.strong
-        else -> sand.blueAccent
+        else -> colors.textPrimary
     }
 
     Box(
@@ -2863,13 +2864,13 @@ private fun InlineLinkFaviconView(
                     modifier = Modifier
                         .size(17.dp)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(if (isUserBubble) bubbleTextColor.copy(alpha = 0.18f) else sand.blueAccent.copy(alpha = 0.14f)),
+                        .background(if (isUserBubble) bubbleTextColor.copy(alpha = 0.18f) else colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.08f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (target.matchedPluginIconName != null) resolvePluginIcon(target.matchedPluginIconName) else Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = if (isUserBubble) bubbleTextColor else sand.blueAccent,
+                        tint = if (isUserBubble) bubbleTextColor else colors.textPrimary,
                         modifier = Modifier.size(11.dp)
                     )
                 }
@@ -3779,6 +3780,7 @@ private fun CodeBlockCard(
     }
 
     val normLang = remember(lang) { lang.trim().lowercase() }
+    val isMultiLine = remember(code) { code.contains('\n') }
     val supportsPreview = remember(normLang, code) {
         (normLang == "html" || normLang == "htm" || normLang == "svg") && code.isNotBlank()
     }
@@ -3791,79 +3793,99 @@ private fun CodeBlockCard(
             .clip(RoundedCornerShape(8.dp))
             .background(sand.quaternaryFill)
     ) {
-        // Compact Code Header bar with language label, Wrap, # (line numbers), optional Preview, and Copy
+        // Minimal compact code header bar: language label + optional # + wrap icon + optional Preview + copy icon
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 2.dp),
+                .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 0.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = normLang.ifBlank { "code" },
                 color = colors.textMuted,
                 fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
-            Surface(
-                onClick = {
-                    haptics.tick()
-                    showLineNumbers = !showLineNumbers
-                },
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                color = if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
-                border = BorderStroke(0.6.dp, if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
-            ) {
-                Text(
-                    text = "#",
-                    color = if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.blueAccent else colors.textSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-            Surface(
-                onClick = {
-                    haptics.tick()
-                    wordWrap = !wordWrap
-                },
-                shape = RoundedCornerShape(RokBotRadius.pill),
-                color = if (resolveCodeBlockControlHighlighted(wordWrap)) colors.blueAccent.copy(alpha = 0.16f) else Color.Transparent,
-                border = BorderStroke(0.6.dp, if (resolveCodeBlockControlHighlighted(wordWrap)) colors.blueAccent.copy(alpha = 0.45f) else sand.strokeSoft)
-            ) {
-                Text(
-                    text = tr("换行", "Wrap"),
-                    color = if (resolveCodeBlockControlHighlighted(wordWrap)) colors.blueAccent else colors.textSecondary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-            if (supportsPreview) {
-                Surface(
-                    onClick = {
-                        haptics.tick()
-                        showPreviewDialog = true
-                    },
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.bgCard.copy(alpha = 0.88f),
-                    border = BorderStroke(0.6.dp, sand.strokeSoft)
+            if (isMultiLine) {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (resolveCodeBlockControlHighlighted(showLineNumbers)) {
+                                colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .clickable {
+                            haptics.tick()
+                            showLineNumbers = !showLineNumbers
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = tr("预览", "Preview"),
-                        color = colors.blueAccent,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        text = "#",
+                        color = if (resolveCodeBlockControlHighlighted(showLineNumbers)) colors.textPrimary else colors.textMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (resolveCodeBlockControlHighlighted(wordWrap)) {
+                            colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+                        } else {
+                            Color.Transparent
+                        }
+                    )
+                    .clickable {
+                        haptics.tick()
+                        wordWrap = !wordWrap
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.WrapText,
+                    contentDescription = tr("换行", "Wrap"),
+                    tint = if (resolveCodeBlockControlHighlighted(wordWrap)) colors.textPrimary else colors.textMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            if (supportsPreview) {
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(colors.accent.copy(alpha = if (colors.isDark) 0.12f else 0.06f))
+                        .clickable {
+                            haptics.tick()
+                            showPreviewDialog = true
+                        }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tr("预览", "Preview"),
+                        color = colors.textPrimary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .clickable {
                         haptics.tick()
                         copyToClipboard(context, code)
@@ -3876,8 +3898,8 @@ private fun CodeBlockCard(
                     Icon(
                         imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = "Copy code",
-                        tint = if (isCopied) colors.success else colors.textSecondary,
-                        modifier = Modifier.size(15.dp)
+                        tint = if (isCopied) colors.success else colors.textMuted,
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
@@ -3893,7 +3915,7 @@ private fun CodeBlockCard(
                 softWrap = wordWrap,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
+                    .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 8.dp)
             )
         }
     }
@@ -4217,9 +4239,9 @@ private fun MermaidLightboxDialog(
                         copyToClipboard(context, code)
                         Toast.makeText(context, if (isZh) "已复制 Mermaid 源码" else "Copied Mermaid source", Toast.LENGTH_SHORT).show()
                     }) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.blueAccent)
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textPrimary)
                         Spacer(Modifier.width(4.dp))
-                        Text(tr("复制源码", "Copy Source"), color = colors.blueAccent)
+                        Text(tr("复制源码", "Copy Source"), color = colors.textPrimary)
                     }
                 }
                 HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
@@ -4968,9 +4990,9 @@ private fun FullscreenTableReaderDialog(
                         copyToClipboard(context, formatTableAsCsv(table))
                         Toast.makeText(context, if (isZh) "已复制 CSV" else "Copied CSV", Toast.LENGTH_SHORT).show()
                     }) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.blueAccent)
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.textPrimary)
                         Spacer(Modifier.width(4.dp))
-                        Text(tr("复制 CSV", "Copy CSV"), color = colors.blueAccent)
+                        Text(tr("复制 CSV", "Copy CSV"), color = colors.textPrimary)
                     }
                 }
                 HorizontalDivider(thickness = 0.6.dp, color = sand.strokeSoft)
@@ -5197,8 +5219,8 @@ private fun TaskListCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(4.5.dp),
-                    color = if (task.checked) sand.blueAccent else Color.Transparent,
-                    border = BorderStroke(1.2.dp, if (task.checked) sand.blueAccent else colors.textMuted.copy(alpha = 0.6f)),
+                    color = if (task.checked) colors.accent else Color.Transparent,
+                    border = BorderStroke(1.2.dp, if (task.checked) colors.accent else colors.textMuted.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .padding(top = 4.dp)
                         .size(16.dp)
@@ -5208,7 +5230,7 @@ private fun TaskListCard(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = colors.accentText,
                                 modifier = Modifier.size(11.dp)
                             )
                         }

@@ -141,7 +141,7 @@ export const DocumentCard: React.FC<{
               <div className="space-y-1">
                 {highlights.map((h, idx) => (
                   <div key={idx} className="flex items-start gap-1.5 text-[11.5px] text-[var(--rok-text-primary)]">
-                    <Sparkles className="w-3 h-3 mt-0.5 text-[var(--rok-blue-accent)] shrink-0" />
+                    <Sparkles className="w-3 h-3 mt-0.5 text-[var(--rok-text-primary)] shrink-0" />
                     <span className="min-w-0 leading-snug">{h}</span>
                   </div>
                 ))}

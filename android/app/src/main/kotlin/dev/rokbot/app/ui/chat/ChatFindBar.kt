@@ -276,7 +276,7 @@ fun ChatFindBar(
                                 color = colors.textPrimary,
                                 fontSize = 14.sp
                             ),
-                            cursorBrush = SolidColor(if (botTint.enabled) botTint.strong else colors.blueAccent),
+                            cursorBrush = SolidColor(if (botTint.enabled) botTint.strong else colors.textPrimary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = {
                                 if (totalMatches > 0) {
@@ -397,7 +397,7 @@ fun ChatFindBar(
             ) {
                 Text(
                     text = tr("完成", "Done"),
-                    color = if (botTint.enabled) botTint.strong else colors.blueAccent,
+                    color = if (botTint.enabled) botTint.strong else colors.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )

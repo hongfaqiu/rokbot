@@ -1432,7 +1432,7 @@ const AttachmentImageInner: React.FC<{
         placeholderBox
           ? 'group/img relative block max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)] select-none'
           : 'group/img relative block w-fit max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] max-h-[340px] sm:max-h-[380px] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)] select-none'
-      } ${isMenuActive ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''}`}
+      } ${isMenuActive ? 'ring-2 ring-[var(--rok-accent)]' : ''}`}
     >
       <div
         className={placeholderBox ? 'relative w-full' : 'relative w-fit max-w-full'}
@@ -1619,7 +1619,7 @@ const RoutineSuggestionCard: React.FC<{
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-7 h-7 rounded-[9px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+          <span className="w-7 h-7 rounded-[9px] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] flex items-center justify-center shrink-0">
             <CalendarClock className="w-4 h-4" />
           </span>
           <div className="min-w-0">
@@ -1744,7 +1744,7 @@ const VideoPosterTile: React.FC<{
       style={{ WebkitTouchCallout: 'none' }}
       aria-label={name}
       className={`group/vid relative rounded-[16px] overflow-hidden border border-[var(--rok-border)] bg-black/95 w-[240px] sm:w-[300px] h-[170px] sm:h-[200px] shadow-xs cursor-pointer block focus:outline-none select-none ${
-        isMenuActive ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+        isMenuActive ? 'ring-2 ring-[var(--rok-accent)]' : ''
       }`}
     >
       {effectivePosterUrl ? (
@@ -1971,7 +1971,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           onPointerUp={toolMediaLongPress.onPointerUp}
           onPointerCancel={toolMediaLongPress.onPointerCancel}
           className={`block rounded-[14px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in shadow-xs select-none ${
-            toolMediaMenu ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+            toolMediaMenu ? 'ring-2 ring-[var(--rok-accent)]' : ''
           }`}
         >
           <SizedStreamImage src={item.imageUrl} alt={item.name} />
@@ -2118,7 +2118,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           >
             <Sparkles
               data-testid={`reasoning-sparkles-${entry.id}`}
-              className={`w-3.5 h-3.5 text-[var(--rok-blue-accent)] ${r.isStreaming ? 'animate-pulse' : ''}`}
+              className={`w-3.5 h-3.5 text-[var(--rok-text-primary)] ${r.isStreaming ? 'animate-pulse' : ''}`}
             />
             <span>
               {r.isStreaming
@@ -2180,7 +2180,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-[10px] bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-[10px] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] flex items-center justify-center shrink-0">
               <Monitor className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -2255,14 +2255,14 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                 onClick={() => openAgentExchange(peerTarget)}
                 className="flex items-center gap-2 min-w-0 text-left hover:opacity-80 cursor-pointer transition"
               >
-                <Bot className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />
+                <Bot className="w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0" />
                 <span className="truncate">{sub.name || sub.title}</span>
                 <span
                   data-testid={`subagent-status-${entry.id}`}
                   className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)] shrink-0"
                 >
                   {isRunningSub ? (
-                    <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-blue-accent)]" />
+                    <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-text-primary)]" />
                   ) : isErrorSub ? (
                     <XCircle className="w-3 h-3 text-[var(--rok-danger)]" />
                   ) : (
@@ -2474,7 +2474,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
             onPointerUp={toolMediaLongPress.onPointerUp}
             onPointerCancel={toolMediaLongPress.onPointerCancel}
             className={`block rounded-[14px] overflow-hidden border border-[var(--rok-border)] cursor-zoom-in shadow-xs select-none ${
-              toolMediaMenu ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+              toolMediaMenu ? 'ring-2 ring-[var(--rok-accent)]' : ''
             }`}
           >
             <SizedStreamImage src={shotUrl} alt="Screenshot" />
@@ -4237,7 +4237,7 @@ const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
             opacity: replySwipeProgress,
             transform: `translateY(-50%) scale(${0.4 + 0.6 * replySwipeProgress})`,
           }}
-          className="pointer-events-none absolute left-1 top-1/2 w-7 h-7 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs flex items-center justify-center text-[var(--rok-blue-accent)]"
+          className="pointer-events-none absolute left-1 top-1/2 w-7 h-7 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xs flex items-center justify-center text-[var(--rok-text-primary)]"
         >
           <Reply className="w-3.5 h-3.5" />
         </div>
@@ -4284,7 +4284,7 @@ const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
           }}
           className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mb-2 ${
             selected
-              ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+              ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
               : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)]'
           }`}
         >
@@ -4424,7 +4424,7 @@ const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
               onPointerUp={mdImgLongPress.onPointerUp}
               onPointerCancel={mdImgLongPress.onPointerCancel}
               className={`block w-fit max-w-full rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] bg-white dark:bg-[var(--rok-bg-card)] shadow-xs cursor-zoom-in focus:outline-none select-none ${
-                mediaMenu?.targetKey === targetKey ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+                mediaMenu?.targetKey === targetKey ? 'ring-2 ring-[var(--rok-accent)]' : ''
               }`}
             >
               <SizedStreamImage src={resolvedSrc} alt={imgName} maxW={420} maxH={380} />

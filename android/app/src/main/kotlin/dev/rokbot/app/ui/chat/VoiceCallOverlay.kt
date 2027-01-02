@@ -1445,7 +1445,7 @@ private fun VoiceCallSessionContent(
             }
         }
     }
-    val accentColor = if (botTint.enabled) botTint.strong else colors.blueAccent
+    val accentColor = if (botTint.enabled) botTint.strong else colors.accent
     val onAccentColor = if (botTint.enabled) botTint.onSolid else colors.accentText
 
     var hasPermission by remember {
@@ -5415,7 +5415,7 @@ private fun VoiceTransferBotSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.SwapHoriz,
                                     contentDescription = null,
-                                    tint = colors.blueAccent
+                                    tint = colors.textPrimary
                                 )
                             }
                         }

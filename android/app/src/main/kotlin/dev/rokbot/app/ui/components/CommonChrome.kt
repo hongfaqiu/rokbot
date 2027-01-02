@@ -821,7 +821,7 @@ fun InsetGroup(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = RokBotPalette
-    val borderStroke = if (highlighted) BorderStroke(1.5.dp, colors.blueAccent) else null
+    val borderStroke = if (highlighted) BorderStroke(1.5.dp, colors.accent) else null
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = SquircleShape(RokBotRadius.card),

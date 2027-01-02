@@ -271,10 +271,10 @@ describe('ChatPane & Composer drag-and-drop overlay regression', () => {
     const dt = makeFileDataTransfer([file]);
 
     fireEvent.dragOver(composer, { dataTransfer: dt });
-    expect(composer.className).toContain('bg-[var(--rok-blue-accent)]/8');
+    expect(composer.className).toContain('bg-[var(--rok-accent)]/8');
 
     fireEvent.drop(composer, { dataTransfer: dt });
-    expect(composer.className).not.toContain('bg-[var(--rok-blue-accent)]/8');
+    expect(composer.className).not.toContain('bg-[var(--rok-accent)]/8');
 
     await waitFor(() => {
       expect(uploadChunkSpy).toHaveBeenCalledTimes(1);

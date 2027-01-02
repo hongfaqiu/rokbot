@@ -1777,7 +1777,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
               {/* Compact header row */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="w-5 h-5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] inline-flex items-center justify-center shrink-0">
+                  <span className="w-5 h-5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] inline-flex items-center justify-center shrink-0">
                     <Loader2 className="w-3 h-3 animate-spin" />
                   </span>
                   <span className="text-[13px] font-semibold truncate text-[var(--rok-text-primary)]">
@@ -1787,7 +1787,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                     className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 leading-none ${
                       popoverData.needsAttention
                         ? 'bg-[var(--rok-warning,#d97706)]/14 text-[var(--rok-warning,#d97706)]'
-                        : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                        : 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                     }`}
                   >
                     {popoverBadgeLabel}
@@ -1824,7 +1824,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                       onClick={() =>
                         void runPanelAction('plan-approve', () => api.resolvePlanMode(agentId, 'approve'))
                       }
-                      className="px-2.5 py-[3px] rounded-full bg-[var(--rok-blue-accent)] text-white text-[10.5px] font-semibold leading-tight cursor-pointer disabled:opacity-50"
+                      className="px-2.5 py-[3px] rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[10.5px] font-semibold leading-tight cursor-pointer disabled:opacity-50"
                     >
                       {bi('批准', 'Approve', lang)}
                     </button>
@@ -1856,8 +1856,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 return (
                 <div className="rounded-[13px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/70 px-2.5 py-2 space-y-0.5">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="rok-live-beacon text-[var(--rok-blue-accent)]" />
-                    <span className="text-[10.5px] font-semibold text-[var(--rok-blue-accent)] shrink-0">
+                    <span className="rok-live-beacon text-[var(--rok-text-primary)]" />
+                    <span className="text-[10.5px] font-semibold text-[var(--rok-text-primary)] shrink-0">
                       {bi('主线程', 'Main', lang)}
                     </span>
                     <span className="text-[10.5px] text-[var(--rok-text-muted)] shrink-0">·</span>
@@ -1918,7 +1918,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span
                                 className={`rok-live-beacon ${
-                                  isAcp ? 'text-[var(--rok-semantic-purple,#7c3aed)]' : 'text-[var(--rok-blue-accent)]'
+                                  isAcp ? 'text-[var(--rok-semantic-purple,#7c3aed)]' : 'text-[var(--rok-text-primary)]'
                                 }`}
                               />
                               <span className="truncate text-[12.5px] font-medium text-[var(--rok-text-primary)] flex-1 min-w-0">
@@ -1963,7 +1963,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                           )}
                           <div className="px-2.5 py-[7px] space-y-0.5 text-[11px]">
                             <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="rok-live-beacon text-[var(--rok-blue-accent)]" />
+                              <span className="rok-live-beacon text-[var(--rok-text-primary)]" />
                               <Terminal className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
                               <span className="truncate font-medium text-[12px] text-[var(--rok-text-primary)] flex-1 min-w-0">
                                 {jobTitle}
@@ -2001,7 +2001,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 <div className="rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/70 px-2.5 py-[7px] space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 min-w-0 text-[12px] font-medium text-[var(--rok-text-primary)]">
-                      <Target className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
+                      <Target className="w-3 h-3 text-[var(--rok-text-primary)] shrink-0" />
                       <span className="truncate">{goalObjective || bi('长期目标', 'Goal', lang)}</span>
                       {typeof goalMaxRounds === 'number' && goalMaxRounds > 0 && (
                         <span className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums shrink-0">
@@ -2028,7 +2028,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                         onClick={() =>
                           void runPanelAction('goal-resume', () => api.controlAgentGoal(agentId, 'resume'))
                         }
-                        className="px-2 py-[3px] rounded-full bg-[var(--rok-blue-accent)]/14 text-[var(--rok-blue-accent)] text-[10.5px] font-medium inline-flex items-center gap-0.5 leading-tight cursor-pointer shrink-0 disabled:opacity-50"
+                        className="px-2 py-[3px] rounded-full bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] text-[10.5px] font-medium inline-flex items-center gap-0.5 leading-tight cursor-pointer shrink-0 disabled:opacity-50"
                       >
                         <Play className="w-2.5 h-2.5" />
                         <span>{bi('恢复', 'Resume', lang)}</span>
@@ -2038,7 +2038,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                   {typeof goalMaxRounds === 'number' && goalMaxRounds > 0 && (
                     <div className="h-[2.5px] w-full rounded-full bg-[var(--rok-bg-card)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[var(--rok-blue-accent)] transition-[width] duration-300"
+                        className="h-full rounded-full bg-[var(--rok-accent)] transition-[width] duration-300"
                         style={{
                           width: `${Math.min(100, Math.max(0, ((goalRound ?? 0) / goalMaxRounds) * 100))}%`,
                         }}
@@ -2055,7 +2055,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 !popoverData.hasPlan &&
                 !popoverData.hasGoal && (
                   <div className="rounded-[13px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/70 px-2.5 py-2 flex items-center gap-1.5 text-[12px] text-[var(--rok-text-secondary)]">
-                    <span className="rok-live-beacon text-[var(--rok-blue-accent)]" />
+                    <span className="rok-live-beacon text-[var(--rok-text-primary)]" />
                     <span>{humanizeProgressText(parsedAp?.currentStep || parsedAp?.title || label, lang) || label}</span>
                   </div>
                 )}

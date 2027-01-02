@@ -596,14 +596,14 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                 }}
                 className={`h-8 px-2.5 rounded-full border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition ${
                   annotateMode
-                    ? 'bg-[var(--rok-blue-accent)]/12 border-[var(--rok-blue-accent)] text-[var(--rok-blue-accent)]'
+                    ? 'bg-[var(--rok-accent)]/12 border-[var(--rok-accent)]/50 text-[var(--rok-text-primary)]'
                     : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
                 }`}
               >
                 <MessageSquarePlus className="w-3.5 h-3.5" />
                 <span>{bi('批注', 'Annotate', lang)}</span>
                 {annotations.filter((a) => a.status === 'open').length > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-[var(--rok-blue-accent)] text-white text-[10px] font-semibold">
+                  <span className="px-1.5 py-0.2 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[10px] font-semibold">
                     {annotations.filter((a) => a.status === 'open').length}
                   </span>
                 )}
@@ -859,7 +859,7 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                     className={`absolute pointer-events-none rounded-[4px] border-2 border-dashed ${
                       ann.status === 'resolved'
                         ? 'border-emerald-500/70 bg-emerald-500/10'
-                        : 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/10'
+                        : 'border-[var(--rok-accent)] bg-[var(--rok-accent)]/10'
                     }`}
                   />
                 );
@@ -877,7 +877,7 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                       width: `${b.wPct}%`,
                       height: `${b.hPct}%`,
                     }}
-                    className="absolute pointer-events-none rounded-[4px] border-2 border-dashed border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/15"
+                    className="absolute pointer-events-none rounded-[4px] border-2 border-dashed border-[var(--rok-accent)] bg-[var(--rok-accent)]/12"
                   />
                 );
               })()}
@@ -907,7 +907,7 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                       className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shadow-md border-2 border-white cursor-pointer transition-transform hover:scale-110 ${
                         allResolved
                           ? 'bg-emerald-500 text-white opacity-80'
-                          : 'bg-[var(--rok-blue-accent)] text-white'
+                          : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                       }`}
                     >
                       {isCluster ? cluster.members.length : first.index + 1}

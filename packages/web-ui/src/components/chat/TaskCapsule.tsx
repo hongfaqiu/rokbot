@@ -188,13 +188,13 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
   const toneClass = isNeedsYou
     ? 'border-[var(--rok-warning,#f59e0b)]/45 bg-[var(--rok-warning,#f59e0b)]/10 text-[var(--rok-text-primary)]'
     : lane === 'worker' || lane === 'hybrid'
-      ? 'border-[var(--rok-blue-accent)]/35'
+      ? 'border-[var(--rok-border)]'
       : '';
 
   const dotColor = isNeedsYou
     ? 'bg-[var(--rok-warning,#f59e0b)]'
     : lane === 'worker'
-      ? 'bg-[var(--rok-blue-accent)]'
+      ? 'bg-[var(--rok-accent)]'
       : 'bg-[var(--rok-success)]';
 
   const headline = (() => {
@@ -287,7 +287,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
         {isNeedsYou ? (
           <AlertTriangle className="w-3.5 h-3.5 text-[var(--rok-warning,#f59e0b)] shrink-0" />
         ) : (
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)] shrink-0" />
         )}
         <span className="flex flex-col items-start min-w-0 leading-tight">
           <span className="truncate max-w-[115px] sm:max-w-[180px] font-medium text-[var(--rok-text-primary)]">
@@ -311,7 +311,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
               {isNeedsYou ? (
                 <AlertTriangle className="w-3.5 h-3.5 text-[var(--rok-warning,#f59e0b)] shrink-0" />
               ) : (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)] shrink-0" />
               )}
               <span className="truncate">{bi('任务控制中心', 'Task Control Center', lang)}</span>
             </span>
@@ -349,7 +349,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
           {(lane || ap?.workerModel) && (
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
               {lane && (
-                <span className="px-2 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-medium">
+                <span className="px-2 py-0.5 rounded-full bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] font-medium">
                   {lane === 'worker'
                     ? bi('正在处理 · 可继续聊', 'Working · Chat ready', lang)
                     : lane === 'hybrid'
@@ -436,7 +436,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
                     onClick={() =>
                       void runAction('plan-approve', () => api.resolvePlanMode(agent.id, 'approve'))
                     }
-                    className="flex-1 h-7 rounded-lg bg-[var(--rok-blue-accent)] text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                    className="flex-1 h-7 rounded-lg bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-medium cursor-pointer disabled:opacity-50"
                   >
                     {bi('批准执行', 'Approve', lang)}
                   </button>
@@ -464,7 +464,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold flex items-center gap-1 min-w-0">
-                  <Target className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
+                  <Target className="w-3 h-3 text-[var(--rok-text-primary)] shrink-0" />
                   <span className="truncate">{goalObjective || bi('长期目标', 'Goal', lang)}</span>
                 </span>
                 {typeof goalMaxRounds === 'number' && goalMaxRounds > 0 && (
@@ -495,7 +495,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
                     onClick={() =>
                       void runAction('goal-resume', () => api.controlAgentGoal(agent.id, 'resume'))
                     }
-                    className="h-6 px-2.5 rounded-lg bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] text-[10.5px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    className="h-6 px-2.5 rounded-lg bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] text-[10.5px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     <Play className="w-2.5 h-2.5" />
                     <span>{bi('恢复目标', 'Resume', lang)}</span>
@@ -520,7 +520,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] text-[9.5px] font-semibold shrink-0">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] text-[9.5px] font-semibold shrink-0">
                           ACP
                         </span>
                         <span className="font-semibold text-[var(--rok-text-primary)] truncate">
@@ -552,7 +552,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
                               {isDone ? (
                                 <CheckCircle2 className="w-3 h-3 text-[var(--rok-success)] shrink-0 mt-0.5" />
                               ) : isActive ? (
-                                <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-blue-accent)] shrink-0 mt-0.5" />
+                                <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-text-primary)] shrink-0 mt-0.5" />
                               ) : (
                                 <span className="w-3 h-3 inline-flex items-center justify-center shrink-0 mt-0.5 text-[var(--rok-text-muted)]">
                                   ○
@@ -587,7 +587,7 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
                                       ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
                                       : tc.status === 'failed' || tc.status === 'error'
                                         ? 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-                                        : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                                        : 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                                   }`}
                                 >
                                   {tc.status}

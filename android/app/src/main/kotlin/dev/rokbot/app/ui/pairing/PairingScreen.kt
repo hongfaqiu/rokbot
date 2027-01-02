@@ -350,7 +350,7 @@ fun PairingScreen(
 
     val backdropBrush = Brush.radialGradient(
         colors = listOf(
-            colors.blueAccent.copy(alpha = if (colors.isDark) 0.14f else 0.08f),
+            colors.accent.copy(alpha = if (colors.isDark) 0.06f else 0.03f),
             colors.bgPaper
         )
     )
@@ -632,7 +632,7 @@ fun PairingScreen(
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Icon(Icons.Rounded.Dns, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.Dns, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(8.dp))
                                                 Text(
                                                     text = "${dHost.source} · ${dHost.label}",
@@ -642,7 +642,7 @@ fun PairingScreen(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f)
                                                 )
-                                                Text(tr("填入", "Use"), color = colors.blueAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(tr("填入", "Use"), color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
                                     }

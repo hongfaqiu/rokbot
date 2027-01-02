@@ -1002,7 +1002,7 @@ fun PluginWebPanelDialog(
                 if (isLoading) {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(2.dp).zIndex(2f),
-                        color = colors.blueAccent,
+                        color = colors.accent,
                         trackColor = Color.Transparent
                     )
                 }
