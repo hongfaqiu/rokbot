@@ -1,4 +1,4 @@
-name: Publish Docker Images (GHCR)
+name: Publish Docker Images (GHCR + Docker Hub)
 
 on:
   push:
@@ -19,6 +19,7 @@ on:
       - 'pnpm-workspace.yaml'
       - 'tsconfig.base.json'
       - '.dockerignore'
+      - 'scripts/sync-dockerhub.mjs'
       - '.github/workflows/publish-docker.yml'
   workflow_dispatch:
     inputs:
@@ -36,6 +37,11 @@ on:
         required: false
         type: boolean
         default: true
+      publish_latest:
+        description: 'Also update :latest tag when safe (ignored for prerelease/older tags or non-main branches)'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -48,6 +54,7 @@ concurrency:
 jobs:
   changes:
     name: Detect target images & tags
+    if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -61,6 +68,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - id: plan
         name: Resolve build targets and publish tags
         shell: bash
@@ -72,6 +82,7 @@ jobs:
           AFTER_SHA: ${{ github.sha }}
           INPUT_TARGETS: ${{ github.event.inputs.targets }}
           INPUT_PUBLISH_VERSION_TAG: ${{ github.event.inputs.publish_version_tag }}
+          INPUT_PUBLISH_LATEST: ${{ github.event.inputs.publish_latest }}
         run: |
           set -euo pipefail
           HOST_VER="$(node -p "require('./packages/host/package.json').version")"
@@ -90,6 +101,15 @@ jobs:
               PUBLISH_VERSION_TAG="true"
               VERSION_TAG="v${HOST_VER}"
             fi
+            if [ "${INPUT_PUBLISH_LATEST:-true}" != "true" ]; then
+              PUBLISH_LATEST="false"
+            else
+              LATEST_CHECK="$(node scripts/sync-dockerhub.mjs check-latest --ref-type "$REF_TYPE" --ref-name "$REF_NAME" --tag "${VERSION_TAG}")"
+              if [ "$(node -e "console.log(JSON.parse(process.argv[1]).allowed)" "$LATEST_CHECK")" != "true" ]; then
+                PUBLISH_LATEST="false"
+                echo "Skipping :latest: $(node -e "console.log(JSON.parse(process.argv[1]).reason)" "$LATEST_CHECK")"
+              fi
+            fi
           elif [ "$REF_TYPE" = "tag" ]; then
             TAG_VER="${REF_NAME#v}"
             BUILD_BOX="true"
@@ -99,6 +119,12 @@ jobs:
             IMAGE_VERSION="$TAG_VER"
             if [[ "$TAG_VER" == *"-"* ]]; then
               PUBLISH_LATEST="false"
+            else
+              LATEST_CHECK="$(node scripts/sync-dockerhub.mjs check-latest --ref-type tag --tag "$VERSION_TAG")"
+              if [ "$(node -e "console.log(JSON.parse(process.argv[1]).allowed)" "$LATEST_CHECK")" != "true" ]; then
+                PUBLISH_LATEST="false"
+                echo "Skipping :latest: $(node -e "console.log(JSON.parse(process.argv[1]).reason)" "$LATEST_CHECK")"
+              fi
             fi
           else
             if [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
@@ -112,10 +138,10 @@ jobs:
               CHANGED="$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")"
               echo "Changed files between ${BEFORE_SHA::7}..${AFTER_SHA::7}:"
               echo "$CHANGED"
-              if grep -Eq '^(box/(daemon|docker)/|\.github/workflows/publish-docker\.yml$)' <<< "$CHANGED"; then
+              if grep -Eq '^(box/(daemon|docker)/|scripts/sync-dockerhub\.mjs$|\.github/workflows/publish-docker\.yml$)' <<< "$CHANGED"; then
                 BUILD_BOX="true"
               fi
-              if grep -Eq '^(packages/(host|protocol|web-ui|design-tokens)/|tailcat/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|\.dockerignore$|\.github/workflows/publish-docker\.yml$)' <<< "$CHANGED"; then
+              if grep -Eq '^(packages/(host|protocol|web-ui|design-tokens)/|tailcat/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|\.dockerignore$|scripts/sync-dockerhub\.mjs$|\.github/workflows/publish-docker\.yml$)' <<< "$CHANGED"; then
                 BUILD_HOST="true"
               fi
             fi
@@ -135,7 +161,7 @@ jobs:
   build-box:
     name: Build rokbot-box (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.build_box == 'true'
+    if: needs.changes.outputs.build_box == 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -183,12 +209,23 @@ jobs:
           retention-days: 1
 
   merge-box:
-    name: Merge rokbot-box multi-arch manifest
+    name: Merge rokbot-box multi-arch manifest (GHCR)
     needs: [changes, build-box]
-    if: needs.changes.outputs.build_box == 'true'
+    if: needs.changes.outputs.build_box == 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      index_digest: ${{ steps.publish.outputs.index_digest }}
+      published_tags: ${{ steps.publish.outputs.published_tags }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -200,7 +237,8 @@ jobs:
           pattern: box-digest-*
           path: /tmp/digests
           merge-multiple: true
-      - name: Create & push multi-arch tags
+      - id: publish
+        name: Create, push & verify GHCR multi-arch tags
         shell: bash
         env:
           PUBLISH_LATEST: ${{ needs.changes.outputs.publish_latest }}
@@ -212,14 +250,17 @@ jobs:
           REFS="$(printf 'ghcr.io/hongfaqiu/rokbot-box@%s ' $(cat /tmp/digests/box-*))"
           echo "Merging: $REFS"
           TAGS=(-t "ghcr.io/hongfaqiu/rokbot-box:sha-${SHORT_SHA}")
+          TAG_NAMES=("sha-${SHORT_SHA}")
           if [ "${PUBLISH_LATEST}" = "true" ]; then
             TAGS+=(-t "ghcr.io/hongfaqiu/rokbot-box:latest")
+            TAG_NAMES+=("latest")
           fi
           if [ "${PUBLISH_VERSION_TAG}" = "true" ] && [ -n "${VERSION_TAG}" ]; then
             TAGS+=(-t "ghcr.io/hongfaqiu/rokbot-box:${VERSION_TAG}")
+            TAG_NAMES+=("${VERSION_TAG}")
           fi
           echo "Publishing tags: ${TAGS[*]}"
-          docker buildx imagetools create "${TAGS[@]}" $REFS
+          docker buildx imagetools create --metadata-file /tmp/imagetools-meta.json "${TAGS[@]}" $REFS
           INSPECT_TAG="ghcr.io/hongfaqiu/rokbot-box:sha-${SHORT_SHA}"
           if [ "${PUBLISH_VERSION_TAG}" = "true" ] && [ -n "${VERSION_TAG}" ]; then
             INSPECT_TAG="ghcr.io/hongfaqiu/rokbot-box:${VERSION_TAG}"
@@ -227,11 +268,91 @@ jobs:
             INSPECT_TAG="ghcr.io/hongfaqiu/rokbot-box:latest"
           fi
           docker buildx imagetools inspect "$INSPECT_TAG"
+          docker buildx imagetools inspect --raw "$INSPECT_TAG" > /tmp/ghcr-index.json
+          INDEX_DIGEST="$(node --input-type=module -e '
+            import fs from "node:fs";
+            import { validateMultiArchIndexManifest } from "./scripts/sync-dockerhub.mjs";
+            const meta = JSON.parse(fs.readFileSync("/tmp/imagetools-meta.json", "utf8"));
+            const expected = meta["containerimage.digest"] || "";
+            const verified = validateMultiArchIndexManifest(fs.readFileSync("/tmp/ghcr-index.json"), {
+              expectedIndexDigest: expected,
+              label: "GHCR rokbot-box",
+            });
+            console.log(verified.indexDigest);
+          ')"
+          PUBLISHED_TAGS_CSV="$(IFS=,; echo "${TAG_NAMES[*]}")"
+          {
+            echo "index_digest=$INDEX_DIGEST"
+            echo "published_tags=$PUBLISHED_TAGS_CSV"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verified GHCR rokbot-box index digest: $INDEX_DIGEST (tags: $PUBLISHED_TAGS_CSV)"
+
+  sync-dockerhub-box:
+    name: Mirror rokbot-box multi-arch manifest to Docker Hub
+    needs: [changes, merge-box]
+    if: needs.changes.outputs.build_box == 'true' && needs.merge-box.result == 'success' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: config
+        name: Check Docker Hub credentials
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DOCKERHUB_USERNAME:-}" ] || [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN secret is not configured; skipping Docker Hub publish for rokbot-box."
+            {
+              echo "### Docker Hub Sync Skipped (\`rokbot-box\`)"
+              echo "- \`DOCKERHUB_USERNAME\` / \`DOCKERHUB_TOKEN\` secrets are not configured."
+              echo "- GHCR publish succeeded independently and was not affected."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Copy & verify multi-arch index to Docker Hub
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          INDEX_DIGEST: ${{ needs.merge-box.outputs.index_digest }}
+          PUBLISHED_TAGS: ${{ needs.merge-box.outputs.published_tags }}
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+          fi
+          AUTH_FILE="$(mktemp)"
+          trap 'rm -f "$AUTH_FILE"' EXIT
+          export REGISTRY_AUTH_FILE="$AUTH_FILE"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GHCR_ACTOR" --password-stdin ghcr.io >/dev/null
+          printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null
+          node scripts/sync-dockerhub.mjs copy \
+            --image-name rokbot-box \
+            --digest "$INDEX_DIGEST" \
+            --tags "$PUBLISHED_TAGS"
 
   build-host:
     name: Build rokbot-host (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.build_host == 'true'
+    if: needs.changes.outputs.build_host == 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -292,12 +413,23 @@ jobs:
           retention-days: 1
 
   merge-host:
-    name: Merge rokbot-host multi-arch manifest
+    name: Merge rokbot-host multi-arch manifest (GHCR)
     needs: [changes, build-host]
-    if: needs.changes.outputs.build_host == 'true'
+    if: needs.changes.outputs.build_host == 'true' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      index_digest: ${{ steps.publish.outputs.index_digest }}
+      published_tags: ${{ steps.publish.outputs.published_tags }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -309,7 +441,8 @@ jobs:
           pattern: host-digest-*
           path: /tmp/digests
           merge-multiple: true
-      - name: Create & push multi-arch tags
+      - id: publish
+        name: Create, push & verify GHCR multi-arch tags
         shell: bash
         env:
           PUBLISH_LATEST: ${{ needs.changes.outputs.publish_latest }}
@@ -321,14 +454,17 @@ jobs:
           REFS="$(printf 'ghcr.io/hongfaqiu/rokbot-host@%s ' $(cat /tmp/digests/host-*))"
           echo "Merging: $REFS"
           TAGS=(-t "ghcr.io/hongfaqiu/rokbot-host:sha-${SHORT_SHA}")
+          TAG_NAMES=("sha-${SHORT_SHA}")
           if [ "${PUBLISH_LATEST}" = "true" ]; then
             TAGS+=(-t "ghcr.io/hongfaqiu/rokbot-host:latest")
+            TAG_NAMES+=("latest")
           fi
           if [ "${PUBLISH_VERSION_TAG}" = "true" ] && [ -n "${VERSION_TAG}" ]; then
             TAGS+=(-t "ghcr.io/hongfaqiu/rokbot-host:${VERSION_TAG}")
+            TAG_NAMES+=("${VERSION_TAG}")
           fi
           echo "Publishing tags: ${TAGS[*]}"
-          docker buildx imagetools create "${TAGS[@]}" $REFS
+          docker buildx imagetools create --metadata-file /tmp/imagetools-meta.json "${TAGS[@]}" $REFS
           INSPECT_TAG="ghcr.io/hongfaqiu/rokbot-host:sha-${SHORT_SHA}"
           if [ "${PUBLISH_VERSION_TAG}" = "true" ] && [ -n "${VERSION_TAG}" ]; then
             INSPECT_TAG="ghcr.io/hongfaqiu/rokbot-host:${VERSION_TAG}"
@@ -336,3 +472,83 @@ jobs:
             INSPECT_TAG="ghcr.io/hongfaqiu/rokbot-host:latest"
           fi
           docker buildx imagetools inspect "$INSPECT_TAG"
+          docker buildx imagetools inspect --raw "$INSPECT_TAG" > /tmp/ghcr-index.json
+          INDEX_DIGEST="$(node --input-type=module -e '
+            import fs from "node:fs";
+            import { validateMultiArchIndexManifest } from "./scripts/sync-dockerhub.mjs";
+            const meta = JSON.parse(fs.readFileSync("/tmp/imagetools-meta.json", "utf8"));
+            const expected = meta["containerimage.digest"] || "";
+            const verified = validateMultiArchIndexManifest(fs.readFileSync("/tmp/ghcr-index.json"), {
+              expectedIndexDigest: expected,
+              label: "GHCR rokbot-host",
+            });
+            console.log(verified.indexDigest);
+          ')"
+          PUBLISHED_TAGS_CSV="$(IFS=,; echo "${TAG_NAMES[*]}")"
+          {
+            echo "index_digest=$INDEX_DIGEST"
+            echo "published_tags=$PUBLISHED_TAGS_CSV"
+          } >> "$GITHUB_OUTPUT"
+          echo "Verified GHCR rokbot-host index digest: $INDEX_DIGEST (tags: $PUBLISHED_TAGS_CSV)"
+
+  sync-dockerhub-host:
+    name: Mirror rokbot-host multi-arch manifest to Docker Hub
+    needs: [changes, merge-host]
+    if: needs.changes.outputs.build_host == 'true' && needs.merge-host.result == 'success' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: config
+        name: Check Docker Hub credentials
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DOCKERHUB_USERNAME:-}" ] || [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN secret is not configured; skipping Docker Hub publish for rokbot-host."
+            {
+              echo "### Docker Hub Sync Skipped (\`rokbot-host\`)"
+              echo "- \`DOCKERHUB_USERNAME\` / \`DOCKERHUB_TOKEN\` secrets are not configured."
+              echo "- GHCR publish succeeded independently and was not affected."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Copy & verify multi-arch index to Docker Hub
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          INDEX_DIGEST: ${{ needs.merge-host.outputs.index_digest }}
+          PUBLISHED_TAGS: ${{ needs.merge-host.outputs.published_tags }}
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+          fi
+          AUTH_FILE="$(mktemp)"
+          trap 'rm -f "$AUTH_FILE"' EXIT
+          export REGISTRY_AUTH_FILE="$AUTH_FILE"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GHCR_ACTOR" --password-stdin ghcr.io >/dev/null
+          printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null
+          node scripts/sync-dockerhub.mjs copy \
+            --image-name rokbot-host \
+            --digest "$INDEX_DIGEST" \
+            --tags "$PUBLISHED_TAGS"

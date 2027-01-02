@@ -145,8 +145,36 @@ export function renderNativeEnv({
   return `${lines.join('\n')}\n`;
 }
 
-export const DEFAULT_HOST_IMAGE = 'ghcr.io/hongfaqiu/rokbot-host:latest';
-export const DEFAULT_BOX_IMAGE = 'ghcr.io/hongfaqiu/rokbot-box:latest';
+export const DEFAULT_IMAGE_REGISTRY = 'ghcr';
+export const IMAGE_REGISTRY_PRESETS = Object.freeze({
+  ghcr: Object.freeze({
+    hostImage: 'ghcr.io/hongfaqiu/rokbot-host:latest',
+    boxImage: 'ghcr.io/hongfaqiu/rokbot-box:latest',
+  }),
+  dockerhub: Object.freeze({
+    hostImage: 'hongfaqiu/rokbot-host:latest',
+    boxImage: 'hongfaqiu/rokbot-box:latest',
+  }),
+});
+export const DEFAULT_HOST_IMAGE = IMAGE_REGISTRY_PRESETS.ghcr.hostImage;
+export const DEFAULT_BOX_IMAGE = IMAGE_REGISTRY_PRESETS.ghcr.boxImage;
+
+export function normalizeImageRegistry(raw = DEFAULT_IMAGE_REGISTRY) {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (!val || val === 'ghcr' || val === 'ghcr.io') return 'ghcr';
+  if (val === 'dockerhub' || val === 'docker-hub' || val === 'docker.io' || val === 'hub') return 'dockerhub';
+  throw new Error(`不支持的镜像源 "${raw}"，可选值：ghcr、dockerhub`);
+}
+
+export function resolveDockerImages({ imageRegistry = DEFAULT_IMAGE_REGISTRY, hostImage, boxImage } = {}) {
+  const registry = normalizeImageRegistry(imageRegistry);
+  const preset = IMAGE_REGISTRY_PRESETS[registry];
+  return {
+    imageRegistry: registry,
+    hostImage: hostImage || preset.hostImage,
+    boxImage: boxImage || preset.boxImage,
+  };
+}
 
 function yamlDoubleQuote(value) {
   return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -179,8 +207,9 @@ export function renderDockerCompose({
   port = DEFAULT_NATIVE_PORT,
   publicUrl = '',
   tz = DEFAULT_TZ,
-  hostImage = DEFAULT_HOST_IMAGE,
-  boxImage = DEFAULT_BOX_IMAGE,
+  imageRegistry = DEFAULT_IMAGE_REGISTRY,
+  hostImage,
+  boxImage,
   withDockerSock = true,
   tailcatPublicDir = '',
   boxContainer = 'rokbot-box',
@@ -189,8 +218,9 @@ export function renderDockerCompose({
   if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) {
     throw new Error('port 必须是 1-65535 之间的整数');
   }
-  const safeBoxImage = assertComposeScalar('boxImage', boxImage);
-  const safeHostImage = assertComposeScalar('hostImage', hostImage);
+  const resolvedImages = resolveDockerImages({ imageRegistry, hostImage, boxImage });
+  const safeBoxImage = assertComposeScalar('boxImage', resolvedImages.boxImage);
+  const safeHostImage = assertComposeScalar('hostImage', resolvedImages.hostImage);
   const safeBoxContainer = assertComposeScalar('boxContainer', boxContainer);
   const safeTz = assertComposeScalar('tz', tz);
   const resolvedPublic = assertComposeScalar('publicUrl', publicUrl || `http://127.0.0.1:${safePort}`);

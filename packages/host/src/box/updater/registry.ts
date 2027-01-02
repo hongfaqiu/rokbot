@@ -106,9 +106,13 @@ export function parseImageRef(rawInput: string): ParsedImageRef {
     isLocalHost || (!hasExplicitRegistry && (tag === 'local' || tag === 'dev'));
 
   const scheme = isLocalHost ? 'http' : 'https';
+  const apiHost =
+    registryHost === 'docker.io' || registryHost === 'index.docker.io'
+      ? 'registry-1.docker.io'
+      : registryHost;
   return {
     raw,
-    registry: `${scheme}://${registryHost}`,
+    registry: `${scheme}://${apiHost}`,
     registryHost,
     repository,
     tag,
