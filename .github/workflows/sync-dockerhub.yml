@@ -107,22 +107,15 @@ jobs:
 
           echo "Sync plan: source_tag=$SOURCE_TAG dest_tags=$DEST_TAGS sync_host=$SYNC_HOST sync_box=$SYNC_BOX dry_run=$DRY_FLAG dockerhub_configured=$CONFIGURED"
 
-  sync:
-    name: Sync ${{ matrix.image }} (${{ needs.plan.outputs.source_tag }})
+  sync-host:
+    name: Sync rokbot-host (${{ needs.plan.outputs.source_tag }})
     needs: plan
     if: >-
       github.event_name == 'workflow_dispatch' &&
       (needs.plan.outputs.dockerhub_configured == 'true' || needs.plan.outputs.dry_run == 'true') &&
-      ((matrix.image == 'rokbot-host' && needs.plan.outputs.sync_host == 'true') ||
-       (matrix.image == 'rokbot-box' && needs.plan.outputs.sync_box == 'true'))
+      needs.plan.outputs.sync_host == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - rokbot-host
-          - rokbot-box
     steps:
       - uses: actions/checkout@v4
         with:
@@ -132,10 +125,58 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Copy & verify multi-arch index from GHCR to Docker Hub
+      - name: Copy & verify rokbot-host multi-arch index from GHCR to Docker Hub
         shell: bash
         env:
-          IMAGE_NAME: ${{ matrix.image }}
+          IMAGE_NAME: rokbot-host
+          SOURCE_TAG: ${{ needs.plan.outputs.source_tag }}
+          DEST_TAGS: ${{ needs.plan.outputs.dest_tags }}
+          DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+          fi
+          AUTH_FILE="$(mktemp)"
+          trap 'rm -f "$AUTH_FILE"' EXIT
+          export REGISTRY_AUTH_FILE="$AUTH_FILE"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --username "$GHCR_ACTOR" --password-stdin ghcr.io >/dev/null
+          if [ "$DRY_RUN" != "true" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null
+          fi
+          node scripts/sync-dockerhub.mjs copy \
+            --image-name "$IMAGE_NAME" \
+            --source-tag "$SOURCE_TAG" \
+            --tags "$DEST_TAGS" \
+            --dry-run "$DRY_RUN"
+
+  sync-box:
+    name: Sync rokbot-box (${{ needs.plan.outputs.source_tag }})
+    needs: plan
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (needs.plan.outputs.dockerhub_configured == 'true' || needs.plan.outputs.dry_run == 'true') &&
+      needs.plan.outputs.sync_box == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Copy & verify rokbot-box multi-arch index from GHCR to Docker Hub
+        shell: bash
+        env:
+          IMAGE_NAME: rokbot-box
           SOURCE_TAG: ${{ needs.plan.outputs.source_tag }}
           DEST_TAGS: ${{ needs.plan.outputs.dest_tags }}
           DRY_RUN: ${{ needs.plan.outputs.dry_run }}
