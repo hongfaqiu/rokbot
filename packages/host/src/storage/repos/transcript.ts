@@ -125,6 +125,23 @@ export function hasRecentSubstantiveBotReplyForWorker(
   const minLength = Math.max(1, opts.minLength ?? 160);
   const hasTargetSeq =
     typeof opts.targetUserSeq === 'number' && Number.isFinite(opts.targetUserSeq) && opts.targetUserSeq > 0;
+  // Without `targetUserSeq` (ordinary user turns), anchor the window to the user message the
+  // worker was dispatched from rather than to `startedAtMs`. A streaming reply keeps the
+  // timestamp of its FIRST visible token, so a parent that starts answering, dispatches a
+  // worker mid-reply and then continues to a substantive answer would otherwise fall outside
+  // `timestamp_ms >= startedAtMs` and get woken again after it already replied (#828).
+  const windowStartMs = hasTargetSeq
+    ? opts.targetUserSeq!
+    : Math.max(
+        0,
+        (self.db
+          .prepare(
+            `SELECT MAX(timestamp_ms) AS ts FROM transcript_entries
+             WHERE agent_id = ? AND kind = 'message' AND branched = 0
+               AND json_extract(payload_json, '$.role') = 'user' AND timestamp_ms <= ?`,
+          )
+          .get(agentId, opts.startedAtMs) as { ts: number | null } | undefined)?.ts ?? opts.startedAtMs,
+      );
   const rows = hasTargetSeq
     ? (self.db
         .prepare(
@@ -132,14 +149,14 @@ export function hasRecentSubstantiveBotReplyForWorker(
            WHERE agent_id = ? AND seq > ? AND branched = 0
            ORDER BY seq DESC LIMIT 80`,
         )
-        .all(agentId, opts.targetUserSeq) as Array<{ seq: number; payload_json: string; timestamp_ms: number }>)
+        .all(agentId, windowStartMs) as Array<{ seq: number; payload_json: string; timestamp_ms: number }>)
     : (self.db
         .prepare(
           `SELECT seq, payload_json, timestamp_ms FROM transcript_entries
            WHERE agent_id = ? AND timestamp_ms >= ? AND branched = 0
            ORDER BY seq DESC LIMIT 80`,
         )
-        .all(agentId, Math.max(0, opts.startedAtMs)) as Array<{
+        .all(agentId, windowStartMs) as Array<{
         seq: number;
         payload_json: string;
         timestamp_ms: number;
