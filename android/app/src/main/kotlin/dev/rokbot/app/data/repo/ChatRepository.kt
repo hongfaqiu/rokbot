@@ -73,6 +73,73 @@ internal const val FOREGROUND_OFFLINE_GRACE_MS = 8_000L
 internal const val LONG_BACKGROUND_THRESHOLD_MS = 30_000L
 internal const val SOCKET_STALE_BACKGROUND_THRESHOLD_MS = 5_000L
 internal const val FOREGROUND_SYNC_INDICATOR_DELAY_MS = 350L
+internal const val MAX_ROOM_CACHE_JSON_BYTES = 1_400_000
+
+/**
+ * Serializes a transcript tail into JSON bounded strictly below Android SQLite's ~2 MB CursorWindow
+ * limit by dropping oldest entries first; returns null if even the newest single entry exceeds [maxUtf8Bytes].
+ */
+internal fun encodeBoundedTranscriptTailJson(
+    tail: List<TranscriptEntry>,
+    json: Json = HostEventDecoder.json,
+    maxUtf8Bytes: Int = MAX_ROOM_CACHE_JSON_BYTES
+): String? {
+    if (tail.isEmpty()) return "[]"
+    val full = json.encodeToString(tail)
+    if (full.toByteArray(Charsets.UTF_8).size <= maxUtf8Bytes) {
+        return full
+    }
+    var low = 1
+    var high = tail.size - 1
+    var bestJson: String? = null
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        val candidate = json.encodeToString(tail.takeLast(mid))
+        if (candidate.toByteArray(Charsets.UTF_8).size <= maxUtf8Bytes) {
+            bestJson = candidate
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return bestJson
+}
+
+internal fun buildBoundedHomeSnapshotEntity(
+    hostId: String,
+    agents: List<AgentSummary>,
+    hostSettings: HostSettings,
+    profileName: String?,
+    profileAvatarUrl: String?,
+    savedAt: Long,
+    json: Json = HostEventDecoder.json,
+    maxUtf8Bytes: Int = MAX_ROOM_CACHE_JSON_BYTES
+): HomeSnapshotEntity? {
+    val settingsJson = json.encodeToString(hostSettings)
+    val settingsBytes = settingsJson.toByteArray(Charsets.UTF_8).size
+    if (settingsBytes > maxUtf8Bytes) return null
+
+    var agentsJson = json.encodeToString(agents)
+    var agentsBytes = agentsJson.toByteArray(Charsets.UTF_8).size
+    val avatarBytes = profileAvatarUrl?.toByteArray(Charsets.UTF_8)?.size ?: 0
+    if (agentsBytes + settingsBytes + avatarBytes > maxUtf8Bytes) {
+        agentsJson = json.encodeToString(agents.map { it.copy(avatarDataUrl = null) })
+        agentsBytes = agentsJson.toByteArray(Charsets.UTF_8).size
+    }
+    if (agentsBytes + settingsBytes > maxUtf8Bytes) return null
+
+    val boundedAvatar = profileAvatarUrl?.takeIf {
+        agentsBytes + settingsBytes + avatarBytes <= maxUtf8Bytes
+    }
+    return HomeSnapshotEntity(
+        hostId = hostId,
+        agentsJson = agentsJson,
+        hostSettingsJson = settingsJson,
+        profileName = profileName,
+        profileAvatarUrl = boundedAvatar,
+        savedAt = savedAt
+    )
+}
 internal val FOREGROUND_RETRY_DELAYS_MS = longArrayOf(500L, 500L, 500L, 1_500L, 3_000L)
 internal const val MAX_ATTACHMENT_UPLOAD_BYTES = 200L * 1024L * 1024L
 
@@ -1373,8 +1440,8 @@ class ChatRepository(
         val hostId = refreshHostId()
         observeHostLocalTables(hostId)
 
-        // Synchronous-feel cold start from Room snapshot
-        val snap = db.homeSnapshotDao().getSnapshot(hostId)
+        // Synchronous-feel cold start from Room snapshot (guarded against CursorWindow >2MB rows)
+        val snap = readHomeSnapshotSafe(hostId)
         if (snap != null && expectedEpoch == sessionEpoch.get()) {
             hasLoadedHomeSnapshotOrRemote = true
             val agents = runCatching { json.decodeFromString<List<AgentSummary>>(snap.agentsJson) }.getOrDefault(emptyList())
@@ -2154,15 +2221,20 @@ class ChatRepository(
                     }
                 }
             }
-            val entity = HomeSnapshotEntity(
+            val entity = buildBoundedHomeSnapshotEntity(
                 hostId = hostId,
-                agentsJson = json.encodeToString(st.agents),
-                hostSettingsJson = json.encodeToString(st.hostSettings),
+                agents = st.agents,
+                hostSettings = st.hostSettings,
                 profileName = st.profile.displayName,
                 profileAvatarUrl = st.profile.avatarDataUrl,
-                savedAt = now
+                savedAt = now,
+                json = json
             )
-            db.homeSnapshotDao().upsertSnapshot(entity)
+            if (entity != null) {
+                runCatching { db.homeSnapshotDao().upsertSnapshot(entity) }
+            } else {
+                runCatching { db.homeSnapshotDao().deleteForHost(hostId) }
+            }
         }
     }
 
@@ -3283,9 +3355,7 @@ class ChatRepository(
             ChatReadStateStore.get(context, hostId, agentId)
             val existingTail = agentTranscriptCache[agentId]
             if (existingTail.isNullOrEmpty()) {
-                val cached = db.transcriptCacheDao().getTranscript(HostKeyHelper.scopedKey(hostId, agentId))?.let { entity ->
-                    runCatching { json.decodeFromString<List<TranscriptEntry>>(entity.entriesJson) }.getOrNull()
-                }
+                val cached = readCachedTranscriptSafe(HostKeyHelper.scopedKey(hostId, agentId))
                 if (!cached.isNullOrEmpty() && agentTranscriptCache[agentId].isNullOrEmpty()) {
                     cacheTranscriptTail(agentId, cached)
                 }
@@ -3348,9 +3418,7 @@ class ChatRepository(
         }
         val hostId = currentHostId
         return withContext(Dispatchers.IO) {
-            val cached = db.transcriptCacheDao().getTranscript(HostKeyHelper.scopedKey(hostId, agentId))?.let { entity ->
-                runCatching { json.decodeFromString<List<TranscriptEntry>>(entity.entriesJson) }.getOrNull()
-            }.orEmpty()
+            val cached = readCachedTranscriptSafe(HostKeyHelper.scopedKey(hostId, agentId)).orEmpty()
             if (cached.isNotEmpty() && agentTranscriptCache[agentId].isNullOrEmpty()) {
                 cacheTranscriptTail(agentId, cached)
             }
@@ -3509,9 +3577,7 @@ class ChatRepository(
 
             val cacheKey = HostKeyHelper.scopedKey(currentHostId, agentId)
             val cached = agentTranscriptCache[agentId]
-                ?: db.transcriptCacheDao().getTranscript(cacheKey)?.let { entity ->
-                    runCatching { json.decodeFromString<List<TranscriptEntry>>(entity.entriesJson) }.getOrNull()
-                }
+                ?: readCachedTranscriptSafe(cacheKey)
                 ?: emptyList()
 
             val mergedCacheWithOutbox = mergeOutboxEntries(agentId, cached)
@@ -6687,18 +6753,51 @@ class ChatRepository(
         agentId?.let { flushTranscriptState(it) }
     }
 
+    private suspend fun readCachedTranscriptSafe(cacheKey: String): List<TranscriptEntry>? {
+        return try {
+            val entity = db.transcriptCacheDao().getTranscript(cacheKey) ?: return null
+            json.decodeFromString<List<TranscriptEntry>>(entity.entriesJson)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            android.util.Log.w("ChatRepository", "Clearing unreadable transcript cache ($cacheKey): ${t.message}")
+            runCatching { db.transcriptCacheDao().deleteTranscript(cacheKey) }
+            null
+        }
+    }
+
+    private suspend fun readHomeSnapshotSafe(hostId: String): HomeSnapshotEntity? {
+        return try {
+            db.homeSnapshotDao().getSnapshot(hostId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            android.util.Log.w("ChatRepository", "Clearing unreadable home snapshot cache ($hostId): ${t.message}")
+            runCatching { db.homeSnapshotDao().deleteForHost(hostId) }
+            null
+        }
+    }
+
     private suspend fun persistTranscriptTail(agentId: String, tail: List<TranscriptEntry>) {
         val hostId = currentHostId
-        db.transcriptCacheDao().upsertTranscript(
-            CachedTranscriptEntity(
-                cacheKey = HostKeyHelper.scopedKey(hostId, agentId),
-                hostId = hostId,
-                agentId = agentId,
-                entriesJson = json.encodeToString(tail),
-                updatedAt = System.currentTimeMillis()
+        val cacheKey = HostKeyHelper.scopedKey(hostId, agentId)
+        val boundedJson = encodeBoundedTranscriptTailJson(tail, json)
+        if (boundedJson == null) {
+            runCatching { db.transcriptCacheDao().deleteTranscript(cacheKey) }
+            return
+        }
+        runCatching {
+            db.transcriptCacheDao().upsertTranscript(
+                CachedTranscriptEntity(
+                    cacheKey = cacheKey,
+                    hostId = hostId,
+                    agentId = agentId,
+                    entriesJson = boundedJson,
+                    updatedAt = System.currentTimeMillis()
+                )
             )
-        )
-        db.transcriptCacheDao().pruneLru(hostId)
+            db.transcriptCacheDao().pruneLru(hostId)
+        }
     }
 
     private suspend fun purgeAgentLocalState(agentId: String) {
