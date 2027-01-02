@@ -232,6 +232,22 @@ export class MemoryExtractionController {
     }
   }
 
+  /**
+   * Record a failed dream attempt: persist `lastError` and arm the exponential backoff, but leave
+   * `lastDreamAtMs` / `itemsSinceDream` untouched so a later dream is not pushed out by
+   * `dreamIntervalHours` and the `dreamMinNewItems` threshold keeps working.
+   */
+  private noteDreamFailure(agentId: string, msg: string): void {
+    const prevFail = this.dreamBackoffByAgent.get(agentId)?.failures ?? 0;
+    const failures = Math.min(prevFail + 1, 6);
+    const delayMs = Math.min(6 * 60 * 60_000, 10 * 60_000 * Math.pow(2, failures - 1));
+    this.setBounded(this.dreamBackoffByAgent, agentId, { failures, nextRetryAtMs: Date.now() + delayMs });
+    if (this.isDbOpen() && this.deps.db.getAgentRecord(agentId)) {
+      this.deps.db.upsertMemoryExtractionCursor(agentId, { lastError: msg });
+    }
+    console.warn(`[memory] dream skipped for ${agentId}: ${msg}`);
+  }
+
   private matchesScopedKey(key: string, agentId: string): boolean {
     return key === agentId || key.startsWith(`${agentId}::`) || key.endsWith(`::${agentId}`);
   }
@@ -1815,6 +1831,17 @@ export class MemoryExtractionController {
               }
             }
 
+            // The memory LLM yielded nothing (timeout, no route / provider unavailable, abort).
+            // Treat it like the catch path below instead of a successful dream: committing
+            // `lastDreamAtMs` here pushes the next dream out by `dreamIntervalHours` and wipes
+            // `itemsSinceDream`, so consolidation silently stops for a day with no error trace.
+            if (rawReply === null && !this.deps.isDemoLlmMode()) {
+              this.noteDreamFailure(
+                agent.id,
+                timedOut ? '[memory] TimeoutError' : '[memory] llm_unavailable',
+              );
+              return false;
+            }
             this.dreamBackoffByAgent.delete(agent.id);
             this.deps.db.upsertMemoryExtractionCursor(agent.id, {
               lastDreamAtMs: Date.now(),
@@ -1842,13 +1869,7 @@ export class MemoryExtractionController {
             this.pruneAgent(agent.id);
             return;
           }
-          const msg = sanitizeMemoryWarning(err);
-          console.warn(msg);
-          const prevFail = this.dreamBackoffByAgent.get(agent.id)?.failures ?? 0;
-          const failures = Math.min(prevFail + 1, 6);
-          const delayMs = Math.min(6 * 60 * 60_000, 10 * 60_000 * Math.pow(2, failures - 1));
-          this.setBounded(this.dreamBackoffByAgent, agent.id, { failures, nextRetryAtMs: Date.now() + delayMs });
-          this.deps.db.upsertMemoryExtractionCursor(agent.id, { lastError: msg });
+          this.noteDreamFailure(agent.id, sanitizeMemoryWarning(err));
         } finally {
           untrack();
           release();
