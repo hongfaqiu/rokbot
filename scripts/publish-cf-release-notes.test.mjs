@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  assertNoIosVersionRegression,
   buildLocalizedNotesFields,
   isImmutableArtifactUpload,
   parseArgs,
   patchManifestNotes,
+  resolveIosReleaseArtifacts,
   shouldSkipQueuedKey,
 } from './publish-cf-release.mjs';
 
@@ -154,6 +156,90 @@ describe('publish-cf-release upload optimization flags & helpers', () => {
         cacheControl: 'public, max-age=300',
       }),
       false,
+    );
+  });
+});
+
+describe('publish-cf-release iOS build-numbered OTA paths & regression guard', () => {
+  it('assigns distinct IPA and plist keys for different builds sharing the same marketing version', () => {
+    const b73 = resolveIosReleaseArtifacts({
+      fileName: 'RokBot-ios-v0.3.0-signed.ipa',
+      versionName: '0.3.0',
+      versionCode: 73,
+    });
+    const b74 = resolveIosReleaseArtifacts({
+      fileName: 'RokBot-ios-v0.3.0-signed.ipa',
+      versionName: '0.3.0',
+      versionCode: 74,
+    });
+
+    assert.equal(b73.ipaKey, 'releases/ios/v0.3.0/RokBot-ios-v0.3.0-b73-signed.ipa');
+    assert.equal(b73.otaManifestKey, 'ios/manifest-v0.3.0-b73.plist');
+    assert.equal(b74.ipaKey, 'releases/ios/v0.3.0/RokBot-ios-v0.3.0-b74-signed.ipa');
+    assert.equal(b74.otaManifestKey, 'ios/manifest-v0.3.0-b74.plist');
+    assert.equal(b74.legacyOtaManifestKey, 'ios/manifest.plist');
+    assert.notEqual(b73.ipaKey, b74.ipaKey);
+    assert.notEqual(b73.otaManifestKey, b74.otaManifestKey);
+  });
+
+  it('keeps already build-numbered filenames idempotent and updates mismatched build tokens', () => {
+    const idempotent = resolveIosReleaseArtifacts({
+      fileName: 'RokBot-ios-v0.3.0-b74-signed.ipa',
+      versionName: '0.3.0',
+      versionCode: 74,
+    });
+    assert.equal(idempotent.ipaFileName, 'RokBot-ios-v0.3.0-b74-signed.ipa');
+
+    const devsigned = resolveIosReleaseArtifacts({
+      fileName: 'RokBot-ios-v0.3.0-devsigned.ipa',
+      versionName: '0.3.0',
+      versionCode: 74,
+    });
+    assert.equal(devsigned.ipaFileName, 'RokBot-ios-v0.3.0-b74-devsigned.ipa');
+
+    const bumped = resolveIosReleaseArtifacts({
+      fileName: 'RokBot-ios-v0.3.0-b73-signed.ipa',
+      versionName: '0.3.0',
+      versionCode: 74,
+    });
+    assert.equal(bumped.ipaFileName, 'RokBot-ios-v0.3.0-b74-signed.ipa');
+  });
+
+  it('rejects build and marketing version regressions while allowing same-build or forward updates', () => {
+    assert.throws(
+      () =>
+        assertNoIosVersionRegression(
+          { version: '0.3.0', versionName: '0.3.0', versionCode: 74 },
+          { version: '0.3.0', versionName: '0.3.0', versionCode: 73 },
+        ),
+      /build regression/i,
+    );
+    assert.throws(
+      () =>
+        assertNoIosVersionRegression(
+          { version: '0.3.1', versionName: '0.3.1', versionCode: 1 },
+          { version: '0.3.0', versionName: '0.3.0', versionCode: 99 },
+        ),
+      /release regression/i,
+    );
+
+    assert.doesNotThrow(() =>
+      assertNoIosVersionRegression(
+        { version: '0.3.0', versionName: '0.3.0', versionCode: 74 },
+        { version: '0.3.0', versionName: '0.3.0', versionCode: 74 },
+      ),
+    );
+    assert.doesNotThrow(() =>
+      assertNoIosVersionRegression(
+        { version: '0.3.0', versionName: '0.3.0', versionCode: 74 },
+        { version: '0.3.0', versionName: '0.3.0', versionCode: 75 },
+      ),
+    );
+    assert.doesNotThrow(() =>
+      assertNoIosVersionRegression(
+        { version: '0.3.0', versionName: '0.3.0', versionCode: 74 },
+        { version: '0.3.1', versionName: '0.3.1', versionCode: 1 },
+      ),
     );
   });
 });

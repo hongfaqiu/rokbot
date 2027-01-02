@@ -132,7 +132,7 @@ export function getCachePolicy(key, searchParams) {
   if (key === 'index.html' || key.endsWith('/index.html')) {
     return 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
   }
-  if (key.endsWith('.json') || key === 'ios/manifest.plist' || key === 'install-host.sh') {
+  if (key.endsWith('.json') || key === 'ios/manifest.plist' || /^ios\/manifest.*\.plist$/.test(key) || key === 'install-host.sh') {
     return 'public, max-age=60, s-maxage=60, must-revalidate';
   }
   return 'public, max-age=300, s-maxage=300';

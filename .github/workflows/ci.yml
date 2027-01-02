@@ -37,7 +37,10 @@ jobs:
         with:
           node-version: 24
       - name: Test release notes & checksum generator
-        run: node --test scripts/generate-gh-release-notes.test.mjs
+        run: |
+          node --test scripts/generate-gh-release-notes.test.mjs
+          node --test scripts/publish-cf-release-notes.test.mjs
+          node --test cloudflare/updates-cdn/test/worker.test.mjs
       - name: Verify official website & localized READMEs
         run: node scripts/verify-site.mjs
 

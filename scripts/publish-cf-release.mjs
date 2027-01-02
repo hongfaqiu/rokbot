@@ -403,6 +403,79 @@ function compareSemverDesc(a, b) {
   return 0;
 }
 
+/**
+ * Derives build-numbered R2 iOS IPA and OTA plist keys so builds sharing a
+ * marketing version (e.g. 0.3.0 b73 vs b74) never collide on immutable CDN edges.
+ */
+export function resolveIosReleaseArtifacts({ fileName, versionName, versionCode }) {
+  const baseName = path.basename(String(fileName || '').trim() || 'RokBot-ios-signed.ipa');
+  const ver = String(versionName || '').trim() || '0.3.0';
+  const build = Number.isFinite(Number(versionCode)) ? Math.floor(Number(versionCode)) : 0;
+  const versionPrefix = `releases/ios/v${ver}`;
+
+  if (build > 0) {
+    let ipaFileName = baseName;
+    const buildTokenRe = new RegExp(`-b${build}(?=[-._]|$)`, 'i');
+    if (!buildTokenRe.test(baseName)) {
+      const signedSuffixMatch = /^(.*-v\d+\.\d+\.\d+(?:\.[0-9A-Za-z-]+)*?)(?:-b\d+)?(-(?:signed|devsigned|unsigned)\.ipa)$/i.exec(baseName);
+      if (signedSuffixMatch) {
+        ipaFileName = `${signedSuffixMatch[1]}-b${build}${signedSuffixMatch[2]}`;
+      } else if (/\.ipa$/i.test(baseName)) {
+        ipaFileName = `${baseName.replace(/(?:-b\d+)?\.ipa$/i, '')}-b${build}.ipa`;
+      } else {
+        ipaFileName = `RokBot-ios-v${ver}-b${build}-signed.ipa`;
+      }
+    }
+    return {
+      ipaFileName,
+      ipaKey: `${versionPrefix}/${ipaFileName}`,
+      otaManifestKey: `ios/manifest-v${ver}-b${build}.plist`,
+      legacyOtaManifestKey: 'ios/manifest.plist',
+    };
+  }
+
+  return {
+    ipaFileName: baseName,
+    ipaKey: `${versionPrefix}/${baseName}`,
+    otaManifestKey: 'ios/manifest.plist',
+    legacyOtaManifestKey: 'ios/manifest.plist',
+  };
+}
+
+/**
+ * Prevents publishing an older iOS marketing version or build number over a newer R2 manifest.
+ */
+export function assertNoIosVersionRegression(existingManifest, nextManifest) {
+  if (!existingManifest || typeof existingManifest !== 'object' || existingManifest.disabled === true) {
+    return;
+  }
+  if (!nextManifest || typeof nextManifest !== 'object') {
+    return;
+  }
+  const existingVer = String(existingManifest.versionName || existingManifest.version || '').trim();
+  const nextVer = String(nextManifest.versionName || nextManifest.version || '').trim();
+  const existingBuild = Number(existingManifest.versionCode ?? existingManifest.build ?? 0) || 0;
+  const nextBuild = Number(nextManifest.versionCode ?? nextManifest.build ?? 0) || 0;
+
+  if (existingVer && nextVer) {
+    const semverCmp = compareSemverDesc(nextVer, existingVer);
+    if (semverCmp > 0) {
+      throw new Error(
+        `Refusing iOS release regression: existing ${existingVer} (build ${existingBuild}) > incoming ${nextVer} (build ${nextBuild})`,
+      );
+    }
+    if (semverCmp < 0) {
+      return;
+    }
+  }
+
+  if (existingBuild > 0 && nextBuild > 0 && existingBuild > nextBuild) {
+    throw new Error(
+      `Refusing iOS build regression for v${nextVer || existingVer}: existing build ${existingBuild} > incoming build ${nextBuild}`,
+    );
+  }
+}
+
 /** Computes sha256(Contents/_CodeSignature/CodeResources + "\0" + Contents/Info.plist). */
 export function computeBundleFingerprint(appDir) {
   const codeResourcesPath = path.join(appDir, 'Contents', '_CodeSignature', 'CodeResources');
@@ -2975,11 +3048,16 @@ async function main() {
       `iOS Target: ${ipaMeta.fileName} v${versionName} (${versionCode}) bundle=${bundleId} provisioned=${provisioned} ${formatBytes(ipaMeta.size)}`,
     );
 
-    const versionPrefix = `releases/ios/v${versionName}`;
-    const ipaKey = `${versionPrefix}/${ipaMeta.fileName}`;
+    const iosArtifacts = resolveIosReleaseArtifacts({
+      fileName: ipaMeta.fileName,
+      versionName,
+      versionCode,
+    });
+    const ipaKey = iosArtifacts.ipaKey;
     const latestIpaKey = 'latest/RokBot-ios-latest.ipa';
     const ipaUrl = `${args.domain}/${ipaKey}`;
-    const otaManifestKey = 'ios/manifest.plist';
+    const otaManifestKey = iosArtifacts.otaManifestKey;
+    const legacyOtaManifestKey = iosArtifacts.legacyOtaManifestKey;
     const otaManifestUrl = `${args.domain}/${otaManifestKey}`;
     const itmsServicesUrl = `itms-services://?action=download-manifest&url=${encodeURIComponent(otaManifestUrl)}`;
 
@@ -3035,10 +3113,13 @@ async function main() {
     const plistPath = path.join(stageDir, 'manifest.plist');
     fs.writeFileSync(plistPath, renderOtaManifestPlist({ ipaUrl, bundleId, versionName }));
 
-    const ipaDisposition = buildAttachmentDisposition(ipaMeta.fileName);
+    const ipaDisposition = buildAttachmentDisposition(iosArtifacts.ipaFileName);
     queuePut(ipaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=31536000, immutable', ipaDisposition);
     queuePut(latestIpaKey, ipaMeta.filePath, 'application/octet-stream', 'public, max-age=300', ipaDisposition);
     queuePut(otaManifestKey, plistPath, 'application/xml; charset=utf-8', 'public, max-age=60, must-revalidate');
+    if (legacyOtaManifestKey && legacyOtaManifestKey !== otaManifestKey) {
+      queuePut(legacyOtaManifestKey, plistPath, 'application/xml; charset=utf-8', 'public, max-age=60, must-revalidate');
+    }
 
     iosManifest = {
       ok: true,
@@ -3926,6 +4007,12 @@ async function main() {
             (plat === 'win' || plat === 'linux' ? makeStubManifest(plat) : null);
         }),
     );
+    const remoteIos = iosManifest
+      ? (await r2GetJsonAsync(args.bucket, 'ios.json')) || (await fetchExistingManifest(`${args.domain}/ios.json`))
+      : null;
+    if (iosManifest && remoteIos) {
+      assertNoIosVersionRegression(remoteIos, iosManifest);
+    }
     const platformsToWrite = Array.from(updatedPlatforms);
     const manifestUploads = buildPlatformManifestUploads(merged, platformsToWrite);
     console.log(

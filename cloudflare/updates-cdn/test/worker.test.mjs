@@ -159,6 +159,10 @@ test('getCachePolicy applies exact edge cache policies per path', () => {
     getCachePolicy('ios/manifest.plist', new URLSearchParams()),
     'public, max-age=60, s-maxage=60, must-revalidate',
   );
+  assert.equal(
+    getCachePolicy('ios/manifest-v0.3.0-b74.plist', new URLSearchParams()),
+    'public, max-age=60, s-maxage=60, must-revalidate',
+  );
 });
 
 test('normalizeEtag and computeByteRange handle weak ETags and suffix/offset ranges', () => {
