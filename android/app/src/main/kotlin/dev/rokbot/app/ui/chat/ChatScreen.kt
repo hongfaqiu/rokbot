@@ -1167,13 +1167,56 @@ internal object ChatTranscriptLayoutRules {
     /**
      * Stable LazyColumn key across optimistic local outbox entry -> server-confirmed entry reconciliation,
      * preventing unmount/remount layout jumps on fast replies.
+     *
+     * Note: [NormalizedChatItem.UserAttachmentTile] intentionally uses [NormalizedChatItem.key] (`uatt:<entryId>`)
+     * rather than `clientNonce + fileName`, because a single multi-attachment prompt shares one `clientNonce`
+     * across multiple `user-attachment` entries that may have identical filenames.
      */
     fun stableTranscriptRowKey(item: NormalizedChatItem): String = when (item) {
         is NormalizedChatItem.MessageBubble ->
             if (item.isUser && !item.clientNonce.isNullOrBlank()) "msg-nonce:${item.clientNonce}" else item.key
-        is NormalizedChatItem.UserAttachmentTile ->
-            if (!item.clientNonce.isNullOrBlank()) "uatt-nonce:${item.clientNonce}:${item.fileName}" else item.key
         else -> item.key
+    }
+
+    internal fun ensureUniqueRowKeys(rows: List<ChatRowModel>): List<ChatRowModel> {
+        if (rows.size <= 1) return rows
+        val seen = HashSet<String>(rows.size * 2)
+        var hasDuplicate = false
+        for (row in rows) {
+            if (!seen.add(row.key)) {
+                hasDuplicate = true
+                break
+            }
+        }
+        if (!hasDuplicate) return rows
+
+        seen.clear()
+        return rows.map { row ->
+            val primary = row.key
+            if (seen.add(primary)) {
+                row
+            } else {
+                var candidate = when (row) {
+                    is ChatRowModel.EntryRow -> row.item.key
+                    else -> primary
+                }
+                if (!seen.add(candidate)) {
+                    var suffix = 2
+                    while (!seen.add("$candidate#$suffix")) {
+                        suffix++
+                    }
+                    candidate = "$candidate#$suffix"
+                }
+                when (row) {
+                    is ChatRowModel.EntryRow -> row.copy(rowKeyOverride = candidate)
+                    is ChatRowModel.TimestampHeader -> row.copy(key = candidate)
+                    is ChatRowModel.ApprovalStackRow -> row.copy(key = candidate)
+                    is ChatRowModel.AgentCommRow -> row.copy(key = candidate)
+                    is ChatRowModel.NewUnreadDivider -> row.copy(key = candidate)
+                    is ChatRowModel.QueuedDivider -> row.copy(key = candidate)
+                }
+            }
+        }
     }
 
     fun shouldCancelLongPress(
@@ -1275,9 +1318,10 @@ internal sealed interface ChatRowModel {
         val isSameRunAsPrev: Boolean = false,
         val isSameRunAsNext: Boolean = false,
         val attributionPeersOverride: List<AgentCommPeer>? = null,
-        val suppressAttribution: Boolean = false
+        val suppressAttribution: Boolean = false,
+        val rowKeyOverride: String? = null
     ) : ChatRowModel {
-        override val key: String get() = ChatTranscriptLayoutRules.stableTranscriptRowKey(item)
+        override val key: String get() = rowKeyOverride ?: ChatTranscriptLayoutRules.stableTranscriptRowKey(item)
     }
 }
 
@@ -3211,7 +3255,7 @@ fun ChatScreen(
             )
             idx++
         }
-        chronological.asReversed()
+        ChatTranscriptLayoutRules.ensureUniqueRowKeys(chronological).asReversed()
     }
 
     val lazyDividerIdx = remember(displayRowsReversed) {
