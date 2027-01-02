@@ -1,12 +1,14 @@
 import {
   DIAGNOSTIC_GRANT_PRESETS,
   DIAGNOSTIC_SCOPE_LIST,
+  getEffectiveDiagnosticPolicyView,
   getLatestDiagnosticGrant,
   listDiagnosticGrants,
   revokeDiagnosticGrant,
   upsertDiagnosticGrant,
   type DiagnosticGrantPreset,
 } from '../../../kernel/diagnostics/grants.js';
+import { resolveCalendarDayBoundsMs } from '../../../util/time-zone.js';
 import { queryTurnDiagnostics } from '../../../kernel/diagnostics/turn-telemetry.js';
 import {
   buildProductionBenchTrends,
@@ -43,11 +45,22 @@ export async function handleAdminDiagnosticsGrantsRoutes(ctx: AdminRouteContext)
     const agentId = url.searchParams.get('agentId')?.trim() || undefined;
     const includeRevoked = url.searchParams.get('includeRevoked') !== '0';
     const grants = listDiagnosticGrants(deps.db, { agentId, includeRevoked });
+    const ownedAgents = agentId
+      ? (() => {
+          const rec = deps.db.getAgentRecord(agentId);
+          return rec && rec.ownerUserId === auth.user.id ? [rec] : [];
+        })()
+      : deps.db.listOwnedAgentRecords(auth.user.id);
+    const effectivePolicies: Record<string, ReturnType<typeof getEffectiveDiagnosticPolicyView>> = {};
+    for (const ag of ownedAgents) {
+      effectivePolicies[ag.id] = getEffectiveDiagnosticPolicyView(deps.db, ag.id, auth.user.id);
+    }
     sendJson(res, 200, {
       ok: true,
       presets: Object.values(DIAGNOSTIC_GRANT_PRESETS),
       availableScopes: DIAGNOSTIC_SCOPE_LIST,
       grants,
+      effectivePolicies,
     });
     return true;
   }
@@ -73,16 +86,27 @@ export async function handleAdminDiagnosticsGrantsRoutes(ctx: AdminRouteContext)
     const scenario = url.searchParams.get('scenario')?.trim() || undefined;
     const model = url.searchParams.get('model')?.trim() || undefined;
     const providerId = url.searchParams.get('providerId')?.trim() || undefined;
+    const rawTz = url.searchParams.get('timeZone')?.trim();
+    if (rawTz) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: rawTz }).format(new Date());
+      } catch {
+        throw badRequest(`invalid timeZone: ${rawTz}`);
+      }
+    }
+    const tz = rawTz || deps.db.getHostSettings(auth.user.id).userTimeZone || 'UTC';
     const range = url.searchParams.get('range') || '7d';
     const nowMs = Date.now();
+    const dayBounds = range === 'today' ? resolveCalendarDayBoundsMs(nowMs, tz) : null;
     const sinceMs =
-      range === 'today'
-        ? nowMs - 24 * 3600_000
+      dayBounds
+        ? dayBounds.startMs
         : range === '30d'
           ? nowMs - 30 * 86_400_000
           : range === 'all'
             ? undefined
             : nowMs - 7 * 86_400_000;
+    const untilMs = dayBounds ? dayBounds.endExclusiveMs - 1 : undefined;
     const limitRaw = Number(url.searchParams.get('limit') ?? '50');
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50;
     const result = queryTurnDiagnostics(deps.db, {
@@ -92,9 +116,15 @@ export async function handleAdminDiagnosticsGrantsRoutes(ctx: AdminRouteContext)
       model,
       providerId,
       sinceMs,
+      untilMs,
       limit,
     });
-    sendJson(res, 200, result);
+    sendJson(res, 200, {
+      ...result,
+      timeZone: dayBounds ? dayBounds.timeZone : tz,
+      range,
+      ...(dayBounds ? { today: dayBounds.dateStr } : {}),
+    });
     return true;
   }
 
@@ -365,6 +395,7 @@ export async function handleAdminDiagnosticsGrantsRoutes(ctx: AdminRouteContext)
         presets: Object.values(DIAGNOSTIC_GRANT_PRESETS),
         availableScopes: DIAGNOSTIC_SCOPE_LIST,
         grant: getLatestDiagnosticGrant(deps.db, agentId),
+        effectivePolicy: getEffectiveDiagnosticPolicyView(deps.db, agentId, auth.user.id),
       });
       return true;
     }
@@ -418,7 +449,11 @@ export async function handleAdminDiagnosticsGrantsRoutes(ctx: AdminRouteContext)
         remoteIp: req.socket.remoteAddress ?? null,
       });
       deps.kernel?.tools?.invalidateToolLookup?.(agentId);
-      sendJson(res, 200, { ok: true, grant });
+      sendJson(res, 200, {
+        ok: true,
+        grant,
+        effectivePolicy: getEffectiveDiagnosticPolicyView(deps.db, agentId, auth.user.id),
+      });
       return true;
     }
   }
@@ -436,7 +471,12 @@ export async function handleAdminDiagnosticsGrantsRoutes(ctx: AdminRouteContext)
       remoteIp: req.socket.remoteAddress ?? null,
     });
     deps.kernel?.tools?.invalidateToolLookup?.(agentId);
-    sendJson(res, 200, { ok: true, revokedCount: result.revokedCount, grant: result.latest });
+    sendJson(res, 200, {
+      ok: true,
+      revokedCount: result.revokedCount,
+      grant: result.latest,
+      effectivePolicy: getEffectiveDiagnosticPolicyView(deps.db, agentId, auth.user.id),
+    });
     return true;
   }
 

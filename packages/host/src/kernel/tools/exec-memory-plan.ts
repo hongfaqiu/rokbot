@@ -445,7 +445,17 @@ export async function execMemoryPlanTool(
 
   if (toolName === 'ToolSearch') {
     const allPermitted = runner.getToolsForAgent(agentId, {
-      conversationAgentId: convId, userId, modelSupportsVision: opts?.modelSupportsVision, proactiveTurn: opts?.proactiveTurn,
+      conversationAgentId: opts?.conversationAgentId,
+      userId,
+      modelSupportsVision: opts?.modelSupportsVision,
+      proactiveTurn: opts?.proactiveTurn,
+      role: opts?.role,
+      automationRun: opts?.automationRun,
+      isGroup: opts?.isGroup,
+      isSharedAccess: opts?.isSharedAccess,
+      peerDelegation: opts?.peerDelegation,
+      isWorker: opts?.isWorker,
+      activeScenario: opts?.scenario,
     });
     const searchable = allPermitted.filter(t => !opts?.excludedTools?.has(t.name));
     if (!searchable.some(t => t.name === 'ToolSearch' && (!t.source || t.source === 'builtin'))) {

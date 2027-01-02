@@ -915,6 +915,10 @@ export class ChatHistory {
         conversationAgentId: agentId,
         userId: agent.ownerUserId,
         modelSupportsVision: chatCandidate?.supportsVision === true,
+        role: 'parent',
+        isGroup: Boolean(agent.isGroup),
+        isSharedAccess: false,
+        activeScenario: 'chat',
       });
       const activatedSet = this.getEffectiveActivatedTools(agentId, undefined, { includeBgControls: false });
       const partitioned = partitionDeferredTools(
@@ -984,6 +988,7 @@ export class ChatHistory {
       onVoiceRuntime?: (delta: string | null) => void;
       voiceSession?: VoiceSidecarState;
       scenario?: ScenarioKey;
+      trustedChatScenario?: 'chat';
       syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
       injectedUserPrompt?: string;
       includeUserTimestamps?: boolean;
@@ -1069,11 +1074,31 @@ export class ChatHistory {
         entries,
       );
     }
+    const isGroupChat = Boolean(conversation.isGroup || speaker.id !== conversationAgentId);
+    const isSharedAccessTurn = Boolean(
+      conversation.ownerUserId !== effectiveUserId || speaker.ownerUserId !== effectiveUserId,
+    );
+    const effectiveListingScenario =
+      opts?.voiceCallMode
+        ? 'voiceCall'
+        : effectiveScenario ??
+          (toolListingProactiveTurn
+            ? (effectiveRole === 'automation' ? 'automation' : 'proactive')
+            : shareParentPrefixForAutomation
+              ? 'chat'
+              : !isProactiveTurn && !opts?.injectedUserPrompt
+                ? opts?.trustedChatScenario
+                : undefined);
     const allPermittedForPrompt = this.deps.tools.getToolsForAgent(speaker.id, {
       conversationAgentId,
-      userId: effectiveUserId,
+      userId: opts?.userId,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       proactiveTurn: toolListingProactiveTurn,
+      role: effectiveRole,
+      automationRun: shareParentPrefixForAutomation ? undefined : opts?.automationRun,
+      isGroup: isGroupChat,
+      isSharedAccess: isSharedAccessTurn,
+      activeScenario: effectiveListingScenario,
     });
     // Describe the permitted on-demand catalog, not the shrinking set of
     // unloaded tools. ToolSearch already sends the selected schemas. Loading

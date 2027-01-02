@@ -172,6 +172,7 @@ interface ApprovalCoordinatorDeps {
     opts?: {
       groupSpeakerIds?: string[];
       role?: PromptRole;
+      trustedChatScenario?: 'chat';
       automationRun?: AutomationRunContext;
       approvalExpiredFallback?: boolean;
     },
@@ -1265,12 +1266,14 @@ export class ApprovalCoordinator {
       timestampMs: Date.now(),
     });
     this.deps.bus.publish('transcript', { type: 'appended', agentId, entry }, scope);
+    const isGroupCall = Boolean(groupRoomId || agent.isGroup || actor !== agentId);
     const execute = () =>
       this.deps.tools.execute(actor, user, toolName, args, {
         conversationAgentId: agentId,
         requestId,
         hostApproved: true,
         signal,
+        ...(isGroupCall ? { isGroup: true } : {}),
         ...(role ? { role } : {}),
         ...(automationRun ? { automationRun } : {}),
       });
@@ -1408,7 +1411,11 @@ export class ApprovalCoordinator {
         continue;
       }
 
-      const siblingReview = await this.reviewParkedCall(parkedBatch, sibling, signal);
+      const siblingReview = await this.reviewParkedCall(parkedBatch, sibling, signal, {
+        conversationAgentId: agentId,
+        isGroup: Boolean(groupRoomId || agent.isGroup || parkedBatch.speakerId !== agentId),
+        automationRun,
+      });
       if (signal.aborted) return { paused: false, aborted: true };
       if (siblingReview.blocked) {
         const groupSpeaker = agent.isGroup && parkedBatch.speakerId !== agentId ? { groupSpeakerId: parkedBatch.speakerId } : {};
@@ -1540,7 +1547,9 @@ export class ApprovalCoordinator {
             groupSpeakerIds: [authorId],
           });
         } else if (this.deps.turns.queued(latestAgent.id) === 0) {
-          this.deps.runFollowUpTurn(latestAgent.id, latestAgent.ownerUserId, promptText);
+          this.deps.runFollowUpTurn(latestAgent.id, latestAgent.ownerUserId, promptText, {
+            ...(!latestAgent.isGroup ? { trustedChatScenario: 'chat' } : {}),
+          });
         }
       },
       () => {},
@@ -1549,11 +1558,25 @@ export class ApprovalCoordinator {
 
   /** Parked siblings have not passed the turn's risk or folder checks yet. */
   private async reviewParkedCall(
-    batch: ParkedToolBatch, call: PendingToolExecutionContract, signal: AbortSignal,
+    batch: ParkedToolBatch,
+    call: PendingToolExecutionContract,
+    signal: AbortSignal,
+    ctx?: { conversationAgentId?: string; isGroup?: boolean; automationRun?: AutomationRunContext },
   ): Promise<ApprovalCheck> {
     const { speakerId, userId, requestId } = batch;
     const { outerToolName: name, arguments: args } = call;
-    const review = this.deps.tools.checkAutoReview(speakerId, userId, name, args, requestId);
+    const review = this.deps.tools.checkAutoReview(
+      speakerId,
+      userId,
+      name,
+      args,
+      requestId,
+      ctx?.conversationAgentId,
+      {
+        ...(ctx?.automationRun ? { role: 'automation' as const, automationRun: ctx.automationRun } : {}),
+        ...(ctx?.isGroup ? { isGroup: true } : {}),
+      },
+    );
     if (review.required || review.blocked) return review;
 
     const isReadOnlyBoxGui =
@@ -1829,7 +1852,12 @@ export class ApprovalCoordinator {
               });
             }
           } else {
-            this.deps.runFollowUpTurn(params.agentId, userId, '');
+            const targetAg = this.deps.db.getAgentRecord(params.agentId);
+            this.deps.runFollowUpTurn(params.agentId, userId, '', {
+              ...(targetAg && !targetAg.isGroup && targetAg.ownerUserId === userId
+                ? { trustedChatScenario: 'chat' }
+                : {}),
+            });
           }
         }
       }

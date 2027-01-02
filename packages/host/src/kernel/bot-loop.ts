@@ -291,6 +291,7 @@ export async function runBotLoop(
     role: turnOpts?.role,
     automationRun: turnOpts?.automationRun,
     scenario,
+    trustedChatScenario: turnOpts?.trustedChatScenario,
     syncedAttachments,
     injectedUserPrompt: turnOpts?.hiddenPrompt,
     deferImageReads: true,

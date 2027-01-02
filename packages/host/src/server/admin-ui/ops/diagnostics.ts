@@ -2,6 +2,9 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
   /* ========================== 6. BACKUP & DIAGNOSTICS PAGE ========================== */
   async function loadDiagnostics() {
     opsEnsureState();
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    var turnsUrl = '/diagnostics/turns?limit=20' + (tz ? '&timeZone=' + encodeURIComponent(tz) : '');
     var res = await Promise.all([
       api('/diagnostics'),
       api('/boxes').catch(function () { return { boxes: [] }; }),
@@ -9,7 +12,7 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
       api('/computers').catch(function () { return localApi('/computers').catch(function () { return { computers: [] }; }); }),
       api('/tenant-settings').catch(function () { return {}; }),
       api('/box/config').catch(function () { return null; }),
-      api('/diagnostics/turns?limit=20').catch(function () { return null; }),
+      api(turnsUrl).catch(function () { return null; }),
       api('/diagnostics/bench').catch(function () { return null; }),
       api('/diagnostics/health').catch(function () { return null; }),
       api('/diagnostics/reports').catch(function () { return { reports: [] }; }),

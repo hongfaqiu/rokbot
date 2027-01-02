@@ -23,6 +23,7 @@ import {
   isReadOnlyBoxCommand,
   type ToolExecutionResult,
 } from './tools.js';
+import { isDiagnosticToolName } from './diagnostics/grants.js';
 import { isToolDeniedByRolePolicy } from './tools/role-policy.js';
 import {
   capToolResultContent, capToolResultContentAsync, journalFailure, journaledToolResult, interruptedToolReceipt,
@@ -1158,6 +1159,24 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
       }
 
       if (review.blocked) {
+        if (isDiagnosticToolName(tc.name)) {
+          deps.db.recordSecurityAudit({
+            eventType: 'diagnostic_tool_denied',
+            actorUserId: (typeof userId === 'string' && userId.trim()) ? userId.trim() : 'unknown',
+            targetId: speaker.id,
+            outcome: 'denied',
+            detail: {
+              toolName: tc.name,
+              reason: review.reason ?? 'Blocked',
+              conversationAgentId: convId,
+              role: step.role ?? null,
+              isGroup: Boolean(conversation.isGroup || speaker.id !== convId),
+              isSharedAccess: Boolean(conversation.ownerUserId !== userId || speaker.ownerUserId !== userId),
+              isAutomation: step.role === 'automation' || Boolean(step.automationRun),
+              requestId,
+            },
+          });
+        }
         return {
           status: 'completed',
           outcome: {

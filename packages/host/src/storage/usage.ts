@@ -1,5 +1,6 @@
 import type { ModelPricingPerMillion } from '@rokbot/protocol';
 import { computeUsageCostUsd, resolveModelPricing } from '../kernel/model-pricing.js';
+import { resolveCalendarDayBoundsMs } from '../util/time-zone.js';
 import type { HostDatabase, UserRole } from './db.js';
 
 export type UsagePriceResolver = (
@@ -592,9 +593,10 @@ interface OverviewPeriodCollector {
 function createOverviewPeriodCollector(id: 'today' | '7d' | '30d', tz: string, nowMs: number): OverviewPeriodCollector {
   const days = id === 'today' ? 1 : id === '7d' ? 7 : 30;
   const unit = id === 'today' ? 'hour' : 'day';
-  const todayStr = formatInTz(nowMs, tz, 'date');
+  const todayBounds = id === 'today' ? resolveCalendarDayBoundsMs(nowMs, tz) : null;
+  const todayStr = todayBounds ? todayBounds.dateStr : formatInTz(nowMs, tz, 'date');
   const from = id === 'today' ? todayStr : formatInTz(nowMs - (days - 1) * 86_400_000, tz, 'date');
-  const sinceMs = id === 'today' ? nowMs - 24 * 3600_000 : nowMs - days * 86_400_000;
+  const sinceMs = todayBounds ? todayBounds.startMs : nowMs - days * 86_400_000;
   const buckets = new Map<string, { totals: CountsAccumulator; models: Map<string, CountsAccumulator> }>();
   if (unit === 'hour') {
     for (let h = 0; h < 24; h++) {
@@ -642,7 +644,7 @@ export function buildUsageOverview(
     createOverviewPeriodCollector('30d', tz, nowMs),
   ];
 
-  forEachUsageRow(db, userId, effectiveRole, nowMs - 31 * 86_400_000, null, resolvePrice, (r) => {
+  forEachUsageRow(db, userId, effectiveRole, Math.min(nowMs - 31 * 86_400_000, collectors[0]!.sinceMs), null, resolvePrice, (r) => {
     for (const col of collectors) {
       if (r.createdAtMs < col.sinceMs) continue;
       const key =
@@ -710,6 +712,7 @@ export function buildUsageReport(
     scope?: string;
     filters: Record<string, string>;
     allowedScenarios?: readonly string[] | null;
+    includeNullScenario?: boolean;
     offset: number;
     limit: number;
     resolvePrice?: UsagePriceResolver;
@@ -717,11 +720,17 @@ export function buildUsageReport(
 ) {
   const nowMs = Date.now();
   const tz = params.timeZone || 'UTC';
-  const todayStr = formatInTz(nowMs, tz, 'date');
   const rangeId = ['today', '7d', '30d', 'all', 'custom'].includes(params.range) ? params.range : '7d';
+  const todayBounds = resolveCalendarDayBoundsMs(nowMs, tz);
+  const todayStr = todayBounds.dateStr || formatInTz(nowMs, tz, 'date');
   let days = rangeId === 'today' ? 1 : rangeId === '7d' ? 7 : rangeId === '30d' ? 30 : 365;
-  let sinceMs = rangeId === 'all' ? 0 : nowMs - days * 86_400_000;
-  let untilMs = nowMs + 86_400_000;
+  let sinceMs =
+    rangeId === 'all'
+      ? 0
+      : rangeId === 'today'
+        ? todayBounds.startMs
+        : nowMs - days * 86_400_000;
+  let untilMs = rangeId === 'today' ? todayBounds.endExclusiveMs - 1 : nowMs + 86_400_000;
   if (rangeId === 'custom' && params.from) {
     const parsedFrom = Date.parse(params.from);
     if (Number.isFinite(parsedFrom)) sinceMs = parsedFrom;
@@ -734,7 +743,12 @@ export function buildUsageReport(
   const scope = params.scope === 'all' && role === 'admin' ? 'all' : 'self';
   const effectiveRole: UserRole = role === 'admin' && scope === 'all' ? 'admin' : 'member';
 
-  const loadSince = rangeId === 'all' ? 0 : Math.max(0, sinceMs - days * 86_400_000);
+  const loadSince =
+    rangeId === 'all'
+      ? 0
+      : rangeId === 'today'
+        ? todayBounds.yesterdayStartMs
+        : Math.max(0, sinceMs - days * 86_400_000);
   const ownedAgents = db.listOwnedAgentRecords(userId);
   const ownAgentIds = new Set(ownedAgents.map((a) => a.id));
   const agentNames = new Map<string, string>();
@@ -751,7 +765,11 @@ export function buildUsageReport(
       : null;
   const matchesFilter = (r: UsageRow): boolean => {
     if (allowedScenarioSet) {
-      if (!r.scenario || !allowedScenarioSet.has(r.scenario)) return false;
+      if (!r.scenario) {
+        if (!params.includeNullScenario) return false;
+      } else if (!allowedScenarioSet.has(r.scenario)) {
+        return false;
+      }
     }
     if (params.filters.model && r.model !== params.filters.model) return false;
     if (params.filters.provider && r.providerId !== params.filters.provider) return false;
@@ -812,7 +830,7 @@ export function buildUsageReport(
       for (let h = 0; h < 24; h++) {
         ensureBucket(`${todayStr}T${String(h).padStart(2, '0')}`);
       }
-      bucketSince = nowMs - 24 * 3600_000;
+      bucketSince = todayBounds.startMs;
       requireTodayBucketMatch = true;
     } else {
       bucketSince = nowMs - periodDays * 86_400_000;

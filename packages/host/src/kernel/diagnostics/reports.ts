@@ -2,6 +2,7 @@ import type { HostDatabase } from '../../storage/db.js';
 import { safeJsonParse } from '../../storage/db-helpers.js';
 import { buildUsageReport } from '../../storage/usage.js';
 import { uuid } from '../../util/ids.js';
+import { resolveCalendarDayBoundsMs } from '../../util/time-zone.js';
 import { listDiagnosticAlerts } from './alerts.js';
 import { getPluginAndConnectorHealth } from './health-errors.js';
 import { compareProductionBenchRuns, listProductionBenchRuns } from './production-bench.js';
@@ -122,8 +123,10 @@ export function generatePeriodicDiagnosticReport(
   const nowMs = params.nowMs ?? Date.now();
   const reportType = params.reportType ?? 'periodic_daily';
   const days = reportType === 'periodic_weekly' ? 7 : 1;
-  const sinceMs = nowMs - days * 86_400_000;
   const tz = params.timeZone || 'UTC';
+  const dayBounds = days === 1 ? resolveCalendarDayBoundsMs(nowMs, tz) : null;
+  const sinceMs = dayBounds ? dayBounds.startMs : nowMs - days * 86_400_000;
+  const untilMs = dayBounds ? dayBounds.endExclusiveMs - 1 : undefined;
   const periodKey =
     reportType === 'periodic_weekly'
       ? computeIsoWeekKey(nowMs, tz)
@@ -154,6 +157,7 @@ export function generatePeriodicDiagnosticReport(
     scenario: params.scenario,
     allowedScenarios: params.allowedScenarios,
     sinceMs,
+    untilMs,
     limit: 0,
   });
 

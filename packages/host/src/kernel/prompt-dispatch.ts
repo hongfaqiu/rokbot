@@ -48,6 +48,11 @@ export function dispatchPrompt(deps: PromptDispatchDeps, input: SendPromptInput)
     }
     // Prompts admitted *after* a discarding seal always belong to the next generation.
     if (admittedWhileActive && generation.steeringDiscarded) return finishAdmitted();
+    const isTrusted1on1UserChat =
+      !agent.isGroup &&
+      agent.ownerUserId === input.userId &&
+      (!input.role || input.role === 'parent') &&
+      !input.automationRun;
     void deps.executeTurn(input.agentId, input.userId, promptText, regeneratedFromEntryId, {
       pendingWorkKey,
       priority: input.role === 'automation' ? 'background' : 'user',
@@ -55,6 +60,7 @@ export function dispatchPrompt(deps: PromptDispatchDeps, input: SendPromptInput)
       ...(createdUserEntry?.id ? { targetUserEntryId: createdUserEntry.id } : {}),
       ...(input.role ? { role: input.role } : {}),
       ...(input.automationRun ? { automationRun: input.automationRun } : {}),
+      ...(isTrusted1on1UserChat ? { trustedChatScenario: 'chat' as const } : {}),
     });
   };
 

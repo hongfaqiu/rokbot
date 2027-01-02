@@ -797,7 +797,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'DiagnoseUsage',
     readOnlyHint: true,
     description:
-      'Read-only aggregated usage diagnostic for THIS bot, owner user, and authorized scenario(s). Requires an active admin diagnostic grant; never exposes raw rows, other bots/users, prompts, or secrets.',
+      'Read-only aggregated usage diagnostic for THIS bot, owner user, and authorized scenario(s). Enabled by default for admin owner 1:1 chats or via active diagnostic grant; never exposes raw rows, other bots/users, prompts, or secrets.',
     parameters: {
       type: 'object',
       properties: {
@@ -811,12 +811,13 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'DiagnoseLatencyAndCache',
     readOnlyHint: true,
     description:
-      'Read-only aggregated turn/request latency (First event, first visible text, TTFT, stage timings), cache hit coverage, block fingerprints, and prefix change attribution (facts vs hypotheses) isolated to THIS bot, owner user, and authorized scenario(s).',
+      'Read-only aggregated turn/request latency (First event, first visible text, TTFT, stage timings), cache hit coverage, block fingerprints, and prefix change attribution (facts vs hypotheses) isolated to THIS bot, owner user, and authorized scenario(s). Enabled by default for admin owner 1:1 chats or via active diagnostic grant.',
     parameters: {
       type: 'object',
       properties: {
         range: { type: 'string', enum: ['today', '7d', '30d', 'all'] },
         scenario: { type: 'string', description: 'Optional scenario filter within authorized grant scope.' },
+        timeZone: { type: 'string', description: 'Optional IANA timezone.' },
         limit: { type: 'number', description: 'Max recent sanitized turn summaries (1..50).' },
       },
     },

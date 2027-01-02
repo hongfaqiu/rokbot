@@ -50,6 +50,8 @@ import {
   type ToolRunnerHooks,
   type VisionImageRef,
 } from './tools/types.js';
+import type { PromptRole } from './prompt/types.js';
+import type { AutomationRunContext } from './scheduler/types.js';
 import * as voiceMemo from './tools/voice-memo.js';
 import * as autoReview from './tools/auto-review.js';
 import { ToolLookupCache } from './tools/tool-lookup.js';
@@ -164,11 +166,26 @@ export class ToolRunner implements ToolRunnerAccess {
     this.toolLookup.invalidate();
   }
 
-  invalidateToolLookup(agentId: string): void {
+  invalidateToolLookup(agentId?: string): void {
     this.toolLookup.invalidate(agentId);
   }
 
-  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean; proactiveTurn?: boolean }): ToolSpec[] {
+  getToolsForAgent(
+    agentId: string,
+    opts?: {
+      conversationAgentId?: string;
+      userId?: string;
+      modelSupportsVision?: boolean;
+      proactiveTurn?: boolean;
+      role?: PromptRole;
+      automationRun?: AutomationRunContext;
+      isGroup?: boolean;
+      isSharedAccess?: boolean;
+      peerDelegation?: boolean;
+      isWorker?: boolean;
+      activeScenario?: string;
+    },
+  ): ToolSpec[] {
     return this.toolLookup.get(this, agentId, opts);
   }
 
@@ -188,8 +205,16 @@ export class ToolRunner implements ToolRunnerAccess {
     return toolName.startsWith(CUA_TOOL_PREFIX) ? toolName.slice(CUA_TOOL_PREFIX.length) : toolName;
   }
 
-  checkAutoReview(agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string): ApprovalCheck {
-    return autoReview.checkAutoReview(this, agentId, userId, toolName, args, requestId, conversationAgentId);
+  checkAutoReview(
+    agentId: string,
+    userId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    requestId?: string,
+    conversationAgentId?: string,
+    opts?: autoReview.CheckAutoReviewOpts,
+  ): ApprovalCheck {
+    return autoReview.checkAutoReview(this, agentId, userId, toolName, args, requestId, conversationAgentId, opts);
   }
 
   getMemberAllowAllExclusion(userId: string, toolName: string): string | null {

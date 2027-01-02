@@ -581,6 +581,12 @@ export interface ToolExecOpts {
   activeModel?: { providerId: string; model: string; profileId?: string };
   /** Active routing scenario key for this turn/step (e.g. 'chat', 'subagent', 'automation'). */
   scenario?: string;
+  /** True when executing inside a group chat room or non-1:1 group turn. */
+  isGroup?: boolean;
+  /** True when accessed in a shared context rather than owner-only 1:1 chat. */
+  isSharedAccess?: boolean;
+  /** True when executing via bot-to-bot peer delegation. */
+  peerDelegation?: boolean;
   signal?: AbortSignal;
   /** Optional signal to promote a running foreground shell command to background early (e.g. on user interjection). */
   promoteSignal?: AbortSignal;
@@ -596,7 +602,22 @@ export interface ToolRunnerAccess {
   getHooks(): ToolRunnerHooks;
   readonly pendingVoiceSyntheses: Map<string, { promise: Promise<void>; abort: AbortController }>;
   readonly liveVoiceMemoStreams: Map<string, { buffer: LiveAudioBuffer; cleanupTimer?: ReturnType<typeof setTimeout> }>;
-  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean; proactiveTurn?: boolean }): ToolSpec[];
+  getToolsForAgent(
+    agentId: string,
+    opts?: {
+      conversationAgentId?: string;
+      userId?: string;
+      modelSupportsVision?: boolean;
+      proactiveTurn?: boolean;
+      role?: PromptRole;
+      automationRun?: AutomationRunContext;
+      isGroup?: boolean;
+      isSharedAccess?: boolean;
+      peerDelegation?: boolean;
+      isWorker?: boolean;
+      activeScenario?: string;
+    },
+  ): ToolSpec[];
   isCuaToolName(toolName: string): boolean;
   normalizeCuaAction(toolName: string): string;
   hasConfiguredTtsEndpoint(): boolean;

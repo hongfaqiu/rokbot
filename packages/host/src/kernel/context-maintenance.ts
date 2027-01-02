@@ -75,6 +75,10 @@ export class ContextMaintenance {
     const allPermittedTools = this.deps.tools.getToolsForAgent(agentId, {
       conversationAgentId: agentId,
       userId: agent?.ownerUserId,
+      role: 'parent',
+      isGroup: agent ? Boolean(agent.isGroup) : undefined,
+      isSharedAccess: false,
+      ...(agent && !agent.isGroup ? { activeScenario: 'chat' } : {}),
     });
     const activated = this.deps.history.getEffectiveActivatedTools(agentId, undefined, { includeBgControls: false });
     const options = agent

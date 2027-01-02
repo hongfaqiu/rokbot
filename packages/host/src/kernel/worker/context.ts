@@ -93,6 +93,13 @@ export async function prepareWorkerContext(
     conversationAgentId: scopeAgentId,
     userId: params.userId,
     modelSupportsVision: subVisionSupported,
+    role: effectiveRole,
+    automationRun: params.automationRun,
+    isGroup: conv.isGroup || speaker.id !== scopeAgentId,
+    isSharedAccess: conv.ownerUserId !== params.userId || speaker.ownerUserId !== params.userId,
+    peerDelegation: Boolean(peerDelegation),
+    isWorker: true,
+    activeScenario: subScenario ?? 'subagent',
   });
   let allPermitted = readPermitted();
   const boxEnv = deps.resolvePromptBoxEnv(scopeAgentId, params.userId, allPermitted);

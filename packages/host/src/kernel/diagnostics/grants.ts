@@ -17,6 +17,28 @@ export type DiagnosticGrantPreset =
   | 'full_readonly'
   | 'custom';
 
+export type DiagnosticPolicySource = 'explicit' | 'admin_default' | 'none';
+
+export const ADMIN_DEFAULT_DIAGNOSTIC_SCOPES: readonly DiagnosticScope[] = [
+  'usage:read',
+  'perf:read',
+  'cache:read',
+];
+
+export interface DiagnosticCallerContext {
+  userId?: string | null;
+  conversationAgentId?: string | null;
+  role?: string | null;
+  automationRun?: unknown;
+  isGroup?: boolean | null;
+  isSharedAccess?: boolean | null;
+  isProactive?: boolean | null;
+  peerDelegation?: boolean | null;
+  isWorker?: boolean | null;
+  activeScenario?: string | null;
+  nowMs?: number;
+}
+
 export const DIAGNOSTIC_SCOPE_LIST: readonly DiagnosticScope[] = [
   'usage:read',
   'perf:read',
@@ -216,11 +238,22 @@ export function getActiveDiagnosticGrant(
   return latest;
 }
 
-export function getActiveDiagnosticScopesKey(db: HostDatabase, agentId: string, nowMs = Date.now()): string {
-  const active = getActiveDiagnosticGrant(db, agentId, nowMs);
-  if (!active) return '';
-  const scenarios = active.allowedScenarios ? active.allowedScenarios.join(',') : '*';
-  return `${active.id}:${active.scopes.join(',')}:${scenarios}:${active.allowCrossScenario ? 1 : 0}`;
+export function getActiveDiagnosticScopesKey(
+  db: HostDatabase,
+  agentId: string,
+  ctxOrNowMs?: DiagnosticCallerContext | number,
+  nowMsArg?: number,
+): string {
+  const ctx: DiagnosticCallerContext =
+    typeof ctxOrNowMs === 'number'
+      ? { nowMs: ctxOrNowMs }
+      : { ...(ctxOrNowMs ?? {}), ...(nowMsArg !== undefined ? { nowMs: nowMsArg } : {}) };
+  const policy = resolveEffectiveDiagnosticPolicy(db, { agentId, ...ctx });
+  if (policy.status !== 'active' || !policy.grant) {
+    return 'denied';
+  }
+  const scenarios = policy.grant.allowedScenarios ? policy.grant.allowedScenarios.join(',') : '*';
+  return `${policy.source}:${policy.grant.id}:${policy.grant.scopes.join(',')}:${scenarios}:${policy.grant.allowCrossScenario ? 1 : 0}:${policy.scopedUserId ?? ''}`;
 }
 
 export function listDiagnosticGrants(
@@ -378,13 +411,51 @@ export function revokeDiagnosticGrant(
   },
 ): { ok: boolean; revokedCount: number; latest: DiagnosticGrantRecord | null } {
   const nowMs = params.nowMs ?? Date.now();
-  const res = db.db
-    .prepare(
-      `UPDATE diagnostic_grants
-       SET revoked_at_ms = ?, revoked_by_user_id = ?, updated_at_ms = ?
-       WHERE agent_id = ? AND revoked_at_ms IS NULL`,
-    )
-    .run(nowMs, params.revokedByUserId, nowMs, params.agentId);
+  const reason = typeof params.reason === 'string' ? params.reason.trim().slice(0, 200) : '';
+  let revokedCount = 0;
+  let persistedDisable = false;
+
+  db.db.transaction(() => {
+    const res = db.db
+      .prepare(
+        `UPDATE diagnostic_grants
+         SET revoked_at_ms = ?, revoked_by_user_id = ?, updated_at_ms = ?
+         WHERE agent_id = ? AND revoked_at_ms IS NULL`,
+      )
+      .run(nowMs, params.revokedByUserId, nowMs, params.agentId);
+    revokedCount = res.changes;
+
+    // Even if no explicit grant record existed previously, persist a revoked 'none'
+    // record so default admin diagnostic access stays permanently disabled for this Bot.
+    if (revokedCount === 0 && hasDiagnosticGrantsTable(db)) {
+      const existing = getLatestDiagnosticGrant(db, params.agentId, nowMs);
+      if (!existing) {
+        const agent = db.getAgentRecord(params.agentId);
+        if (agent) {
+          const id = `dgrant-${uuid().slice(0, 12)}`;
+          db.db
+            .prepare(
+              `INSERT INTO diagnostic_grants
+               (id, agent_id, owner_user_id, preset, scopes_json, allowed_scenarios_json, allow_cross_scenario,
+                granted_by_user_id, note, expires_at_ms, revoked_at_ms, revoked_by_user_id, created_at_ms, updated_at_ms)
+               VALUES (?, ?, ?, 'none', '[]', NULL, 0, ?, ?, NULL, ?, ?, ?, ?)`,
+            )
+            .run(
+              id,
+              params.agentId,
+              agent.ownerUserId,
+              params.revokedByUserId,
+              reason || 'Disabled default diagnostic access',
+              nowMs,
+              params.revokedByUserId,
+              nowMs,
+              nowMs,
+            );
+          persistedDisable = true;
+        }
+      }
+    }
+  })();
 
   db.recordSecurityAudit({
     eventType: 'diagnostic_grant_revoked',
@@ -393,51 +464,536 @@ export function revokeDiagnosticGrant(
     remoteIp: params.remoteIp ?? null,
     outcome: 'allowed',
     detail: {
-      revokedCount: res.changes,
-      reason: typeof params.reason === 'string' ? params.reason.slice(0, 200) : '',
+      revokedCount,
+      persistedDisable,
+      reason,
     },
   });
 
   return {
     ok: true,
-    revokedCount: res.changes,
+    revokedCount,
     latest: getLatestDiagnosticGrant(db, params.agentId, nowMs),
   };
+}
+
+export type DiagnosticDenialCode =
+  | 'cross_bot_denied'
+  | 'cross_user_denied'
+  | 'unknown_identity'
+  | 'owner_mismatch'
+  | 'no_grant'
+  | 'grant_revoked'
+  | 'grant_expired'
+  | 'insufficient_scope'
+  | 'cross_scenario_denied'
+  | 'scenario_not_allowed'
+  | 'tool_denied';
+
+export interface EffectiveDiagnosticPolicyResolution {
+  source: DiagnosticPolicySource;
+  status: DiagnosticGrantStatus;
+  grant: DiagnosticGrantRecord | null;
+  scopedUserId: string | null;
+  denialCode?: DiagnosticDenialCode;
+  denialReason?: string;
+}
+
+export interface EffectiveDiagnosticPolicyView {
+  source: DiagnosticPolicySource;
+  status: DiagnosticGrantStatus;
+  scopes: DiagnosticScope[];
+  preset: DiagnosticGrantPreset;
+  defaultApplied: boolean;
+  explicitRecordExists: boolean;
+  canDisablePersistently: boolean;
+  allowedScenarios: string[] | null;
+  allowCrossScenario: boolean;
+  isGroup: boolean;
+  denialCode?: DiagnosticDenialCode;
+  denialReason?: string;
+}
+
+function buildAdminDefaultSyntheticGrant(
+  agentId: string,
+  ownerUserId: string,
+  nowMs: number,
+): DiagnosticGrantRecord {
+  return {
+    id: 'default:admin-1on1',
+    agentId,
+    ownerUserId,
+    preset: 'perf_readonly',
+    scopes: [...ADMIN_DEFAULT_DIAGNOSTIC_SCOPES],
+    allowedScenarios: null,
+    allowCrossScenario: false,
+    grantedByUserId: 'system:admin-default',
+    note: 'Default read-only usage/latency/cache diagnostics for admin owner 1:1 chat',
+    expiresAtMs: null,
+    revokedAtMs: null,
+    revokedByUserId: null,
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+    status: 'active',
+  };
+}
+
+const lightMetaStmtCache = new WeakMap<
+  object,
+  {
+    getUser: { get: (id: string) => { id: string; role: string } | undefined };
+    getAgent: { get: (id: string) => { id: string; owner_user_id: string; is_group: number } | undefined };
+  }
+>();
+
+function readLightUserMeta(
+  db: HostDatabase,
+  userId: string,
+): { id: string; role: 'admin' | 'member' } | null {
+  const sqlite = db?.db as { prepare?: (sql: string) => { get: (id: string) => unknown } } | undefined;
+  if (sqlite && typeof sqlite.prepare === 'function') {
+    let cached = lightMetaStmtCache.get(sqlite);
+    if (!cached) {
+      cached = {
+        getUser: sqlite.prepare('SELECT id, role FROM users WHERE id = ? LIMIT 1') as {
+          get: (id: string) => { id: string; role: string } | undefined;
+        },
+        getAgent: sqlite.prepare('SELECT id, owner_user_id, is_group FROM agents WHERE id = ? LIMIT 1') as {
+          get: (id: string) => { id: string; owner_user_id: string; is_group: number } | undefined;
+        },
+      };
+      lightMetaStmtCache.set(sqlite, cached);
+    }
+    try {
+      const row = cached.getUser.get(userId);
+      if (!row) return null;
+      return { id: String(row.id), role: row.role === 'admin' ? 'admin' : 'member' };
+    } catch {
+      // fall through to repository helper on partial test doubles
+    }
+  }
+  const full = typeof db.getUserById === 'function' ? db.getUserById(userId) : null;
+  return full ? { id: full.id, role: full.role === 'admin' ? 'admin' : 'member' } : null;
+}
+
+function readLightAgentMeta(
+  db: HostDatabase,
+  agentId: string,
+): { id: string; ownerUserId: string; isGroup: boolean } | null {
+  const sqlite = db?.db as { prepare?: (sql: string) => { get: (id: string) => unknown } } | undefined;
+  if (sqlite && typeof sqlite.prepare === 'function') {
+    let cached = lightMetaStmtCache.get(sqlite);
+    if (!cached) {
+      cached = {
+        getUser: sqlite.prepare('SELECT id, role FROM users WHERE id = ? LIMIT 1') as {
+          get: (id: string) => { id: string; role: string } | undefined;
+        },
+        getAgent: sqlite.prepare('SELECT id, owner_user_id, is_group FROM agents WHERE id = ? LIMIT 1') as {
+          get: (id: string) => { id: string; owner_user_id: string; is_group: number } | undefined;
+        },
+      };
+      lightMetaStmtCache.set(sqlite, cached);
+    }
+    try {
+      const row = cached.getAgent.get(agentId);
+      if (!row) return null;
+      return {
+        id: String(row.id),
+        ownerUserId: String(row.owner_user_id),
+        isGroup: Boolean(row.is_group),
+      };
+    } catch {
+      // fall through to repository helper on partial test doubles
+    }
+  }
+  const full = typeof db.getAgentRecord === 'function' ? db.getAgentRecord(agentId) : null;
+  return full ? { id: full.id, ownerUserId: full.ownerUserId, isGroup: Boolean(full.isGroup) } : null;
+}
+
+export function resolveEffectiveDiagnosticPolicy(
+  db: HostDatabase,
+  params: { agentId: string } & DiagnosticCallerContext,
+): EffectiveDiagnosticPolicyResolution {
+  const nowMs = params.nowMs ?? Date.now();
+  const agent = readLightAgentMeta(db, params.agentId);
+  const callerUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
+  const callerUser = callerUserId ? readLightUserMeta(db, callerUserId) : null;
+
+  const latest = getLatestDiagnosticGrant(db, params.agentId, nowMs);
+  if (latest) {
+    if (!callerUser) {
+      return {
+        source: 'explicit',
+        status: 'none',
+        grant: latest,
+        scopedUserId: null,
+        denialCode: 'unknown_identity',
+        denialReason: 'Caller identity could not be verified',
+      };
+    }
+    if (!agent || agent.ownerUserId !== callerUser.id) {
+      return {
+        source: 'explicit',
+        status: 'none',
+        grant: latest,
+        scopedUserId: null,
+        denialCode: 'owner_mismatch',
+        denialReason: 'Bot does not belong to the calling user',
+      };
+    }
+    if (latest.status === 'revoked') {
+      return {
+        source: 'explicit',
+        status: 'revoked',
+        grant: latest,
+        scopedUserId: callerUser.id,
+        denialCode: 'grant_revoked',
+        denialReason: `Diagnostic grant for bot "${params.agentId}" has been revoked`,
+      };
+    }
+    if (latest.status === 'expired') {
+      return {
+        source: 'explicit',
+        status: 'expired',
+        grant: latest,
+        scopedUserId: callerUser.id,
+        denialCode: 'grant_expired',
+        denialReason: `Diagnostic grant for bot "${params.agentId}" has expired`,
+      };
+    }
+    if (latest.status !== 'active') {
+      return {
+        source: 'explicit',
+        status: 'none',
+        grant: latest,
+        scopedUserId: callerUser.id,
+        denialCode: 'no_grant',
+        denialReason: `Diagnostic grant for bot "${params.agentId}" is inactive`,
+      };
+    }
+    return {
+      source: 'explicit',
+      status: 'active',
+      grant: latest,
+      scopedUserId: callerUser.id,
+    };
+  }
+
+  // No explicit policy row exists in diagnostic_grants -> fail-closed default policy.
+  // ONLY allow when server DB confirms caller is an active admin owner of a non-group Bot
+  // executing inside a direct 1:1 private conversation with that same Bot in scenario === 'chat'.
+  if (!callerUser) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'unknown_identity',
+      denialReason: 'Default diagnostic access denied: caller identity is unknown',
+    };
+  }
+  if (!agent || agent.ownerUserId !== callerUser.id) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'owner_mismatch',
+      denialReason: 'Bot does not belong to the calling user',
+    };
+  }
+  if (callerUser.role !== 'admin') {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: `Default diagnostic access requires an active admin owner (bot "${params.agentId}")`,
+    };
+  }
+  const convId =
+    typeof params.conversationAgentId === 'string' ? params.conversationAgentId.trim() : '';
+  if (!convId || convId !== agent.id) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: convId
+        ? 'Default diagnostic access is restricted to direct 1:1 private chats with the Bot'
+        : 'Default diagnostic access denied: conversationAgentId is missing for 1:1 verification',
+    };
+  }
+  const conv = readLightAgentMeta(db, convId);
+  if (agent.isGroup || !conv || conv.isGroup || conv.ownerUserId !== callerUser.id || params.isGroup !== false) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: 'Default diagnostic access requires verified non-group 1:1 private chat',
+    };
+  }
+  if (params.isSharedAccess === true || params.peerDelegation === true || params.isWorker === true) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: 'Default diagnostic access is disabled for shared, peer-delegated, or worker execution',
+    };
+  }
+  const normalizedRole = typeof params.role === 'string' ? params.role.trim() : '';
+  if (
+    (normalizedRole && normalizedRole !== 'parent') ||
+    (params.automationRun !== undefined && params.automationRun !== null)
+  ) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: 'Default diagnostic access is disabled outside standard 1:1 parent chat turns',
+    };
+  }
+  if (params.isProactive === true) {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: 'Default diagnostic access is disabled in unsolicited proactive turns',
+    };
+  }
+  const activeScenario =
+    typeof params.activeScenario === 'string' ? params.activeScenario.trim() : '';
+  if (activeScenario !== 'chat') {
+    return {
+      source: 'none',
+      status: 'none',
+      grant: null,
+      scopedUserId: null,
+      denialCode: 'no_grant',
+      denialReason: activeScenario
+        ? `Default diagnostic access is disabled in non-chat scenario "${activeScenario}"`
+        : 'Default diagnostic access denied: active scenario is missing or unknown',
+    };
+  }
+
+  return {
+    source: 'admin_default',
+    status: 'active',
+    grant: buildAdminDefaultSyntheticGrant(agent.id, callerUser.id, nowMs),
+    scopedUserId: callerUser.id,
+  };
+}
+
+/**
+ * Admin-UI-only policy preview helper. Evaluates explicit grants or previews the
+ * admin 1:1 private chat default strictly for management UI display without
+ * altering runtime execution authorization (`resolveEffectiveDiagnosticPolicy`).
+ */
+export function previewEffectiveDiagnosticPolicyForAdmin(
+  db: HostDatabase,
+  agentId: string,
+  requesterUserId?: string | null,
+  nowMs = Date.now(),
+): EffectiveDiagnosticPolicyView {
+  const agent = readLightAgentMeta(db, agentId);
+  const callerUserId = typeof requesterUserId === 'string' ? requesterUserId.trim() : '';
+  const callerUser = callerUserId ? readLightUserMeta(db, callerUserId) : null;
+  const latest = getLatestDiagnosticGrant(db, agentId, nowMs);
+
+  if (latest) {
+    if (!callerUser) {
+      return {
+        source: 'explicit',
+        status: 'none',
+        scopes: [],
+        preset: latest.preset,
+        defaultApplied: false,
+        explicitRecordExists: true,
+        canDisablePersistently: false,
+        allowedScenarios: latest.allowedScenarios ? [...latest.allowedScenarios] : null,
+        allowCrossScenario: Boolean(latest.allowCrossScenario),
+        isGroup: Boolean(agent?.isGroup),
+        denialCode: 'unknown_identity',
+        denialReason: 'Caller identity could not be verified',
+      };
+    }
+    if (!agent || agent.ownerUserId !== callerUser.id) {
+      return {
+        source: 'explicit',
+        status: 'none',
+        scopes: [],
+        preset: latest.preset,
+        defaultApplied: false,
+        explicitRecordExists: true,
+        canDisablePersistently: false,
+        allowedScenarios: latest.allowedScenarios ? [...latest.allowedScenarios] : null,
+        allowCrossScenario: Boolean(latest.allowCrossScenario),
+        isGroup: Boolean(agent?.isGroup),
+        denialCode: 'owner_mismatch',
+        denialReason: 'Bot does not belong to the calling user',
+      };
+    }
+    const active = latest.status === 'active';
+    return {
+      source: 'explicit',
+      status: latest.status,
+      scopes: active ? [...latest.scopes] : [],
+      preset: latest.preset,
+      defaultApplied: false,
+      explicitRecordExists: true,
+      canDisablePersistently: active,
+      allowedScenarios: latest.allowedScenarios ? [...latest.allowedScenarios] : null,
+      allowCrossScenario: Boolean(latest.allowCrossScenario),
+      isGroup: Boolean(agent.isGroup),
+      ...(latest.status === 'revoked'
+        ? {
+            denialCode: 'grant_revoked' as const,
+            denialReason: `Diagnostic grant for bot "${agentId}" has been revoked`,
+          }
+        : latest.status === 'expired'
+          ? {
+              denialCode: 'grant_expired' as const,
+              denialReason: `Diagnostic grant for bot "${agentId}" has expired`,
+            }
+          : latest.status !== 'active'
+            ? {
+                denialCode: 'no_grant' as const,
+                denialReason: `Diagnostic grant for bot "${agentId}" is inactive`,
+              }
+            : {}),
+    };
+  }
+
+  if (!callerUser) {
+    return {
+      source: 'none',
+      status: 'none',
+      scopes: [],
+      preset: 'none',
+      defaultApplied: false,
+      explicitRecordExists: false,
+      canDisablePersistently: false,
+      allowedScenarios: null,
+      allowCrossScenario: false,
+      isGroup: Boolean(agent?.isGroup),
+      denialCode: 'unknown_identity',
+      denialReason: 'Default diagnostic access denied: caller identity is unknown',
+    };
+  }
+  if (!agent || agent.ownerUserId !== callerUser.id) {
+    return {
+      source: 'none',
+      status: 'none',
+      scopes: [],
+      preset: 'none',
+      defaultApplied: false,
+      explicitRecordExists: false,
+      canDisablePersistently: false,
+      allowedScenarios: null,
+      allowCrossScenario: false,
+      isGroup: Boolean(agent?.isGroup),
+      denialCode: 'owner_mismatch',
+      denialReason: 'Bot does not belong to the calling user',
+    };
+  }
+  if (callerUser.role !== 'admin') {
+    return {
+      source: 'none',
+      status: 'none',
+      scopes: [],
+      preset: 'none',
+      defaultApplied: false,
+      explicitRecordExists: false,
+      canDisablePersistently: false,
+      allowedScenarios: null,
+      allowCrossScenario: false,
+      isGroup: Boolean(agent.isGroup),
+      denialCode: 'no_grant',
+      denialReason: `Default diagnostic access requires an active admin owner (bot "${agentId}")`,
+    };
+  }
+  if (agent.isGroup) {
+    return {
+      source: 'none',
+      status: 'none',
+      scopes: [],
+      preset: 'none',
+      defaultApplied: false,
+      explicitRecordExists: false,
+      canDisablePersistently: false,
+      allowedScenarios: null,
+      allowCrossScenario: false,
+      isGroup: true,
+      denialCode: 'no_grant',
+      denialReason: 'Default diagnostic access is disabled in group chats',
+    };
+  }
+
+  return {
+    source: 'admin_default',
+    status: 'active',
+    scopes: [...ADMIN_DEFAULT_DIAGNOSTIC_SCOPES],
+    preset: 'perf_readonly',
+    defaultApplied: true,
+    explicitRecordExists: false,
+    canDisablePersistently: true,
+    allowedScenarios: null,
+    allowCrossScenario: false,
+    isGroup: false,
+  };
+}
+
+export function getEffectiveDiagnosticPolicyView(
+  db: HostDatabase,
+  agentId: string,
+  requesterUserId?: string | null,
+  nowMs = Date.now(),
+): EffectiveDiagnosticPolicyView {
+  return previewEffectiveDiagnosticPolicyForAdmin(db, agentId, requesterUserId, nowMs);
 }
 
 export function authorizeDiagnosticToolListing(
   db: HostDatabase,
   agentId: string,
   toolName: string,
-  nowMs = Date.now(),
+  ctxOrNowMs?: DiagnosticCallerContext | number,
+  nowMsArg?: number,
 ): boolean {
   const required = DIAGNOSTIC_TOOL_REQUIRED_SCOPES[toolName];
   if (!required || required.length === 0) return false;
-  const grant = getActiveDiagnosticGrant(db, agentId, nowMs);
-  if (!grant) return false;
-  return required.every((scope) => grant.scopes.includes(scope));
+  const ctx: DiagnosticCallerContext =
+    typeof ctxOrNowMs === 'number'
+      ? { nowMs: ctxOrNowMs }
+      : { ...(ctxOrNowMs ?? {}), ...(nowMsArg !== undefined ? { nowMs: nowMsArg } : {}) };
+  const policy = resolveEffectiveDiagnosticPolicy(db, { agentId, ...ctx });
+  if (policy.status !== 'active' || !policy.grant) return false;
+  return required.every((scope) => policy.grant!.scopes.includes(scope));
 }
 
 export type DiagnosticAuthDecision =
   | {
       allowed: true;
       grant: DiagnosticGrantRecord;
+      policySource: DiagnosticPolicySource;
       scopedAgentId: string;
       scopedUserId: string;
       effectiveScenarios: string[] | null;
+      includeNullScenario: boolean;
     }
   | {
       allowed: false;
-      code:
-        | 'cross_bot_denied'
-        | 'cross_user_denied'
-        | 'owner_mismatch'
-        | 'no_grant'
-        | 'grant_revoked'
-        | 'grant_expired'
-        | 'insufficient_scope'
-        | 'cross_scenario_denied'
-        | 'scenario_not_allowed';
+      code: DiagnosticDenialCode;
+      policySource: DiagnosticPolicySource;
       reason: string;
     };
 
@@ -451,30 +1007,46 @@ export function authorizeDiagnosticToolCall(
     requestedScenario?: string | null;
     requestedAgentId?: string | null;
     requestedUserId?: string | null;
+    conversationAgentId?: string | null;
+    role?: string | null;
+    automationRun?: unknown;
+    isGroup?: boolean | null;
+    isSharedAccess?: boolean | null;
+    isProactive?: boolean | null;
+    peerDelegation?: boolean | null;
+    isWorker?: boolean | null;
     nowMs?: number;
     audit?: boolean;
   },
 ): DiagnosticAuthDecision {
   const nowMs = params.nowMs ?? Date.now();
   const auditDeny = (
-    code: Extract<DiagnosticAuthDecision, { allowed: false }>['code'],
+    code: DiagnosticDenialCode,
     reason: string,
+    policySource: DiagnosticPolicySource = 'none',
   ): DiagnosticAuthDecision => {
     if (params.audit !== false) {
       db.recordSecurityAudit({
         eventType: 'diagnostic_tool_denied',
-        actorUserId: params.userId,
+        actorUserId: (typeof params.userId === 'string' && params.userId.trim()) ? params.userId.trim() : 'unknown',
         targetId: params.agentId,
         outcome: 'denied',
         detail: {
           toolName: params.toolName,
           code,
+          policySource,
+          conversationAgentId: params.conversationAgentId ?? null,
           activeScenario: params.activeScenario ?? null,
           requestedScenario: params.requestedScenario ?? null,
+          role: params.role ?? null,
+          isGroup: params.isGroup ?? null,
+          isAutomation: params.role === 'automation' || Boolean(params.automationRun),
+          isSharedAccess: Boolean(params.isSharedAccess),
+          isWorker: Boolean(params.isWorker),
         },
       });
     }
-    return { allowed: false, code, reason };
+    return { allowed: false, code, policySource, reason };
   };
 
   if (params.requestedAgentId && params.requestedAgentId.trim() !== params.agentId) {
@@ -484,31 +1056,37 @@ export function authorizeDiagnosticToolCall(
     return auditDeny('cross_user_denied', 'Cross-user diagnostic access is prohibited');
   }
 
-  const agent = db.getAgentRecord(params.agentId);
-  if (!agent || agent.ownerUserId !== params.userId) {
-    return auditDeny('owner_mismatch', 'Bot does not belong to the calling user');
+  const policy = resolveEffectiveDiagnosticPolicy(db, {
+    agentId: params.agentId,
+    userId: params.userId,
+    conversationAgentId: params.conversationAgentId,
+    role: params.role,
+    automationRun: params.automationRun,
+    isGroup: params.isGroup,
+    isSharedAccess: params.isSharedAccess,
+    isProactive: params.isProactive,
+    peerDelegation: params.peerDelegation,
+    isWorker: params.isWorker,
+    activeScenario: params.activeScenario,
+    nowMs,
+  });
+
+  if (policy.status !== 'active' || !policy.grant || !policy.scopedUserId) {
+    return auditDeny(
+      policy.denialCode ?? 'no_grant',
+      policy.denialReason ?? `No diagnostic authorization grant for bot "${params.agentId}"`,
+      policy.source,
+    );
   }
 
-  const grant = getLatestDiagnosticGrant(db, params.agentId, nowMs);
-  if (!grant) {
-    return auditDeny('no_grant', `No diagnostic authorization grant for bot "${params.agentId}"`);
-  }
-  if (grant.status === 'revoked') {
-    return auditDeny('grant_revoked', `Diagnostic grant for bot "${params.agentId}" has been revoked`);
-  }
-  if (grant.status === 'expired') {
-    return auditDeny('grant_expired', `Diagnostic grant for bot "${params.agentId}" has expired`);
-  }
-  if (grant.status !== 'active') {
-    return auditDeny('no_grant', `Diagnostic grant for bot "${params.agentId}" is inactive`);
-  }
-
+  const grant = policy.grant;
   const required = DIAGNOSTIC_TOOL_REQUIRED_SCOPES[params.toolName] ?? [];
   for (const scope of required) {
     if (!grant.scopes.includes(scope)) {
       return auditDeny(
         'insufficient_scope',
         `Diagnostic grant lacks required scope "${scope}" for ${params.toolName}`,
+        policy.source,
       );
     }
   }
@@ -529,12 +1107,14 @@ export function authorizeDiagnosticToolCall(
       return auditDeny(
         'cross_scenario_denied',
         `Cross-scenario diagnostic access denied (active="${activeScenario}", requested="${requestedScenario}")`,
+        policy.source,
       );
     }
     if (effectiveScenarios && !effectiveScenarios.includes(requestedScenario)) {
       return auditDeny(
         'scenario_not_allowed',
         `Scenario "${requestedScenario}" is not included in this bot's diagnostic grant`,
+        policy.source,
       );
     }
     effectiveScenarios = [requestedScenario];
@@ -543,21 +1123,29 @@ export function authorizeDiagnosticToolCall(
       return auditDeny(
         'scenario_not_allowed',
         `Active scenario "${activeScenario}" is not included in this bot's diagnostic grant`,
+        policy.source,
       );
     }
     effectiveScenarios = [activeScenario];
   }
 
+  const includeNullScenario =
+    policy.source === 'admin_default' &&
+    !requestedScenario &&
+    activeScenario === 'chat';
+
   if (params.audit !== false) {
     db.recordSecurityAudit({
       eventType: 'diagnostic_tool_invoked',
-      actorUserId: params.userId,
+      actorUserId: policy.scopedUserId,
       targetId: params.agentId,
       outcome: 'allowed',
       detail: {
         toolName: params.toolName,
-        grantId: grant.id,
+        grantId: policy.source === 'explicit' ? grant.id : null,
+        policySource: policy.source,
         preset: grant.preset,
+        scopes: grant.scopes,
         effectiveScenarios,
       },
     });
@@ -566,9 +1154,11 @@ export function authorizeDiagnosticToolCall(
   return {
     allowed: true,
     grant,
+    policySource: policy.source,
     scopedAgentId: params.agentId,
-    scopedUserId: params.userId,
+    scopedUserId: policy.scopedUserId,
     effectiveScenarios,
+    includeNullScenario,
   };
 }
 
@@ -582,6 +1172,7 @@ export function buildBotIsolatedUsageDiagnostic(
     agentId: string;
     userId: string;
     allowedScenarios: readonly string[] | null;
+    includeNullScenario?: boolean;
     range?: string;
     timeZone?: string;
     resolvePrice?: UsagePriceResolver;
@@ -598,6 +1189,7 @@ export function buildBotIsolatedUsageDiagnostic(
       user: params.userId,
     },
     allowedScenarios: params.allowedScenarios,
+    includeNullScenario: params.includeNullScenario,
     offset: 0,
     limit: 0, // Never materialize raw request rows
     resolvePrice: params.resolvePrice,

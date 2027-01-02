@@ -1,5 +1,6 @@
 import type { SubagentApprovalDecision } from '../approval-coordinator.js';
 import { classifyAutoReviewAction, type AutoReviewClassification } from '../auto-review.js';
+import { isDiagnosticToolName } from '../diagnostics/grants.js';
 import {
   formatSemanticToolStep, rebaseWorktreeToolArgs, summarizeToolDetail, WorktreePathEscapeError,
   type SubagentExecutionContext,
@@ -206,7 +207,19 @@ export async function authorizeWorkerTool(
       toolName,
     });
   }
-  let review = deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, effectiveArgs);
+  const scopeAgentId = params.peerDelegation ? speaker.id : conv.id;
+  const isGroupWorker = conv.isGroup || speaker.id !== scopeAgentId;
+  const isSharedWorker = conv.ownerUserId !== params.userId || speaker.ownerUserId !== params.userId;
+  const isPeerDelegation = Boolean(params.peerDelegation);
+  let review = deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, effectiveArgs, ctx.subagentId, scopeAgentId, {
+    role: effectiveRole,
+    automationRun: params.automationRun,
+    isGroup: isGroupWorker,
+    isSharedAccess: isSharedWorker,
+    peerDelegation: isPeerDelegation,
+    isWorker: true,
+    scenario: params.scenario ?? 'subagent',
+  });
   let reviewMeta: AutoReviewClassification | undefined;
   const isReadOnlyBoxGuiSub =
     tc.name === 'box_gui_action' &&
@@ -255,7 +268,26 @@ export async function authorizeWorkerTool(
       reviewMeta = llmReview;
     }
   }
-  if (review.blocked) return rejected({ error: review.reason ?? 'Blocked', toolName });
+  if (review.blocked) {
+    if (isDiagnosticToolName(tc.name)) {
+      deps.db.recordSecurityAudit({
+        eventType: 'diagnostic_tool_denied',
+        actorUserId: (typeof params.userId === 'string' && params.userId.trim()) ? params.userId.trim() : 'unknown',
+        targetId: speaker.id,
+        outcome: 'denied',
+        detail: {
+          toolName: tc.name,
+          reason: review.reason ?? 'Blocked',
+          subagentId: ctx.subagentId,
+          role: effectiveRole ?? null,
+          isGroup: isGroupWorker,
+          isAutomation: isAutomationContext,
+          peerDelegation: isPeerDelegation,
+        },
+      });
+    }
+    return rejected({ error: review.reason ?? 'Blocked', toolName });
+  }
   if (!review.required) return { args: effectiveArgs };
   if (params.bubbleApprovals !== true) {
     if (params.origin === 'voice') {

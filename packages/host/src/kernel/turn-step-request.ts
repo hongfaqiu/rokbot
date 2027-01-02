@@ -7,6 +7,7 @@ import { autoCompactionThreshold } from './compaction.js';
 import type { ContextObservations } from './context-observations.js';
 import type { ContextPlan, SentPrefixState } from './context-planner.js';
 import { estimateChatMessagesSize, partitionDeferredTools } from './engine/index.js';
+import { getActiveDiagnosticScopesKey } from './diagnostics/grants.js';
 import { normalizeExtraAllowedTools, resolveRoleToolPolicy } from './tools/role-policy.js';
 import { filterImmutableToolCatalog, unwrapImmutableToolCatalog } from './tools/tool-lookup.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
@@ -108,7 +109,21 @@ function getDbPolicyRevisionReader(db: HostDatabase['db']): () => string {
   return reader;
 }
 
-function readTurnToolPolicyRevision(deps: StepRequestDeps, visionKey: boolean, convId: string): string | null {
+function readTurnToolPolicyRevision(
+  deps: StepRequestDeps,
+  visionKey: boolean,
+  convId: string,
+  diagCtx?: {
+    speakerId: string;
+    userId: string;
+    role?: string;
+    automationRun?: unknown;
+    isGroup: boolean;
+    isSharedAccess: boolean;
+    proactiveTurn: boolean;
+    activeScenario?: string;
+  },
+): string | null {
   const db = deps.db?.db;
   if (db?.inTransaction) return null;
   const parts: Array<string | number | boolean | undefined> = [visionKey];
@@ -116,6 +131,26 @@ function readTurnToolPolicyRevision(deps: StepRequestDeps, visionKey: boolean, c
   if (explicit !== undefined) parts.push(explicit);
   if (db?.open && typeof db.exec === 'function' && typeof db.prepare === 'function') {
     parts.push(getDbPolicyRevisionReader(db)());
+  }
+  if (
+    diagCtx &&
+    typeof deps.db.getAgentRecord === 'function' &&
+    typeof deps.db.getUserById === 'function' &&
+    db?.open &&
+    typeof db.prepare === 'function'
+  ) {
+    parts.push(
+      getActiveDiagnosticScopesKey(deps.db, diagCtx.speakerId, {
+        userId: diagCtx.userId,
+        conversationAgentId: convId,
+        role: diagCtx.role,
+        automationRun: diagCtx.automationRun,
+        isGroup: diagCtx.isGroup,
+        isSharedAccess: diagCtx.isSharedAccess,
+        isProactive: diagCtx.proactiveTurn,
+        activeScenario: diagCtx.activeScenario,
+      }),
+    );
   }
   const runner = deps.tools as {
     connectors?: { pluginRegistry?: { getRevision?: () => number } };
@@ -253,9 +288,44 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
       params.turnCache.rolePolicy = { key: rolePolicyKey, policy: rolePolicy };
     }
   }
+  const isGroupTurn = Boolean(params.conversation.isGroup || params.speaker.id !== convId);
+  const isSharedTurn = Boolean(
+    params.conversation.ownerUserId !== userId || params.speaker.ownerUserId !== userId,
+  );
+  const effectiveListingRole = params.shareParentPrefixForAutomation ? 'parent' : params.turnOpts?.role;
+  const effectiveListingAutomationRun = params.shareParentPrefixForAutomation ? undefined : params.turnOpts?.automationRun;
+  const effectiveListingScenario =
+    stepScenario ??
+    (toolListingProactiveTurn
+      ? (effectiveListingRole === 'automation' ? 'automation' : 'proactive')
+      : params.shareParentPrefixForAutomation
+        ? 'chat'
+        : !isProactiveTurn && !isAutomationTurn && !params.turnOpts?.hiddenPrompt
+          ? params.turnOpts?.trustedChatScenario
+          : undefined);
+  const runtimeScenario =
+    stepScenario ??
+    (isAutomationTurn
+      ? 'automation'
+      : isProactiveTurn
+        ? 'proactive'
+        : params.turnOpts?.hiddenPrompt
+          ? 'hidden'
+          : params.turnOpts?.trustedChatScenario);
   const hideDeniedInIsolatedAutomation = isAutomationTurn && !params.shareParentPrefixForAutomation && rolePolicy.deny.size > 0;
-  const toolScopeKey = `${convId}\0${speaker.id}\0${userId}\0${toolListingProactiveTurn ? 1 : 0}\0${hideDeniedInIsolatedAutomation ? 1 : 0}\0${rolePolicyKey}`;
-  const policyRevision = params.turnCache ? readTurnToolPolicyRevision(deps, visionKey, convId) : null;
+  const toolScopeKey = `${convId}\0${speaker.id}\0${userId}\0${isGroupTurn ? 1 : 0}\0${isSharedTurn ? 1 : 0}\0${effectiveListingScenario ?? ''}\0${toolListingProactiveTurn ? 1 : 0}\0${hideDeniedInIsolatedAutomation ? 1 : 0}\0${rolePolicyKey}`;
+  const policyRevision = params.turnCache
+    ? readTurnToolPolicyRevision(deps, visionKey, convId, {
+        speakerId: speaker.id,
+        userId,
+        role: effectiveListingRole,
+        automationRun: effectiveListingAutomationRun,
+        isGroup: isGroupTurn,
+        isSharedAccess: isSharedTurn,
+        proactiveTurn: toolListingProactiveTurn,
+        activeScenario: effectiveListingScenario,
+      })
+    : null;
   const turnCachedSurface =
     params.turnCache &&
     policyRevision !== null &&
@@ -292,6 +362,11 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
         userId,
         modelSupportsVision: visionKey,
         proactiveTurn: toolListingProactiveTurn,
+        role: effectiveListingRole,
+        automationRun: effectiveListingAutomationRun,
+        isGroup: isGroupTurn,
+        isSharedAccess: isSharedTurn,
+        activeScenario: effectiveListingScenario,
       });
       const policyFilterKey = hideDeniedInIsolatedAutomation
         ? `${[...rolePolicy.deny].sort().join('\0')}\x01${[...rolePolicy.selfScoped].sort().join('\0')}`
@@ -374,7 +449,9 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     modelSupportsVision: visionKey,
     proactiveTurn: isProactiveTurn,
     role: params.turnOpts?.role,
-    scenario: stepScenario ?? 'chat',
+    isGroup: isGroupTurn,
+    isSharedAccess: isSharedTurn,
+    scenario: runtimeScenario,
     automationRun: params.turnOpts?.automationRun,
     approvalExpiredFallback: params.turnOpts?.approvalExpiredFallback,
   });

@@ -30,6 +30,7 @@ export function queueFollowUpTurn(
     groupSpeakerIds?: string[];
     role?: PromptRole;
     scenario?: ScenarioKey;
+    trustedChatScenario?: 'chat';
     automationRun?: AutomationRunContext;
     approvalExpiredFallback?: boolean;
   },
@@ -62,6 +63,7 @@ export function queueFollowUpTurn(
     priority: opts.role === 'automation' ? 'background' : 'user',
     ...(opts.role ? { role: opts.role } : {}),
     ...(opts.scenario ? { scenario: opts.scenario } : {}),
+    ...(opts.trustedChatScenario ? { trustedChatScenario: opts.trustedChatScenario } : {}),
     ...(opts.automationRun ? { automationRun: opts.automationRun } : {}),
     ...(opts.approvalExpiredFallback ? { approvalExpiredFallback: true } : {}),
   });
