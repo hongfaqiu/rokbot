@@ -983,12 +983,12 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'render_pdf',
     readOnlyHint: false,
     description:
-      'Create a vector PDF from Markdown, Canvas or VMPrint JSON. Supports CJK without Box. Sends to chat by default.',
+      'Create a vector PDF from Markdown, HTML, Canvas or structured document JSON using built-in Oasis/VMPrint. Supports CJK without Box. Sends to chat by default.',
     parameters: {
       type: 'object',
       properties: {
         markdown: { type: 'string' },
-        documentJson: { type: 'object', description: 'VMPrint DocumentInput for columns, pageTemplates or TOC.' },
+        documentJson: { type: 'object', description: 'Structured DocumentInput JSON for columns, sections, tables or lists.' },
         canvasId: { type: 'string' },
         title: { type: 'string' },
         fileName: { type: 'string' },

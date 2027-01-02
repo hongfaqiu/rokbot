@@ -30,21 +30,26 @@ export async function execPdfBrowserPluginsTool(
   if (toolName === 'render_pdf') {
     try {
       let md = typeof args.markdown === 'string' ? args.markdown : undefined;
+      let html = typeof args.html === 'string' && args.html.trim() ? args.html : undefined;
       let docJson =
         args.documentJson && typeof args.documentJson === 'object'
           ? (args.documentJson as Record<string, unknown>)
           : typeof args.documentJson === 'string' && args.documentJson.trim()
             ? args.documentJson
             : undefined;
-      if (!md && !docJson && typeof args.canvasId === 'string' && args.canvasId.trim()) {
+      if (!md && !html && !docJson && typeof args.canvasId === 'string' && args.canvasId.trim()) {
         const cRow = runner.db.db
           .prepare('SELECT title, html, source_tsx FROM canvases WHERE id = ? AND agent_id = ?')
           .get(args.canvasId.trim(), convId) as { title?: string; html?: string; source_tsx?: string } | undefined;
         if (!cRow) {
           return { output: { ok: false, error: `Canvas not found: ${args.canvasId}` }, isError: true };
         }
-        const bodyText = cRow.html
-          ? cRow.html
+        const rawHtml = typeof cRow.html === 'string' && cRow.html.trim() ? cRow.html : undefined;
+        if (rawHtml) {
+          html = rawHtml;
+        }
+        const bodyText = rawHtml
+          ? rawHtml
               .replace(/<style[\s\S]*?<\/style>/gi, ' ')
               .replace(/<script[\s\S]*?<\/script>/gi, ' ')
               .replace(/<[^>]+>/g, ' ')
@@ -76,7 +81,8 @@ export async function execPdfBrowserPluginsTool(
       const absPath = path.join(attDir, `${Date.now()}-${uuid().slice(0, 8)}-${safeName}`);
 
       const compiled = await compileVmprintPdf({
-        markdown: md,
+        markdown: html ? undefined : md,
+        html,
         documentJson: docJson,
         title,
         preset,
@@ -130,7 +136,7 @@ export async function execPdfBrowserPluginsTool(
                   sizeBytes: compiled.byteLength,
                   preset,
                   pageSize,
-                  engine: 'vmprint',
+                  engine: compiled.engine,
                   usedCjkFont: compiled.usedCjkFont,
                   highlights: docMeta.highlights,
                   ...(docMeta.excerpt ? { excerpt: docMeta.excerpt } : {}),

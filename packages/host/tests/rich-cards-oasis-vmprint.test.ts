@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_HTML_CARD_BYTES,
   buildOasisCardSnapshotHtml,
@@ -10,6 +10,7 @@ import {
   detectInteractiveHtml,
   extractDocumentHighlights,
 } from '../src/kernel/card-renderer.js';
+import { closeLocalOasisResources, isOasisAvailable } from '../src/kernel/oasis-browser.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 
 const servers: HostServer[] = [];
@@ -19,11 +20,16 @@ const tmpDirs: string[] = [];
 afterEach(async () => {
   delete process.env.ROKBOT_OASIS_URL;
   delete process.env.ROKBOT_OASIS_TOKEN;
+  delete process.env.ROKBOT_OASIS_LOCAL;
   await Promise.allSettled(servers.splice(0).map((s) => s.stop()));
   await Promise.allSettled(httpServers.splice(0).map((srv) => new Promise<void>((r) => srv.close(() => r()))));
   for (const dir of tmpDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+afterAll(async () => {
+  await closeLocalOasisResources();
 });
 
 async function bootTestHost() {
@@ -120,8 +126,10 @@ describe('Host universal rich cards, Oasis snapshot capture, and VMPrint documen
     expect(bigRes.isError).toBe(true);
     expect(String((bigRes.output as { error?: string }).error)).toMatch(/exceeds maximum size/i);
 
-    // 2. Without Oasis available -> graceful no-snapshot card
+    // 2. With Oasis explicitly disabled -> graceful no-snapshot card
     delete process.env.ROKBOT_OASIS_URL;
+    process.env.ROKBOT_OASIS_LOCAL = '0';
+    expect(isOasisAvailable()).toBe(false);
     const noOasisRes = await server.kernel.tools.execute('main', userId, 'render_card', {
       cardType: 'html',
       title: 'Static Card',
@@ -132,6 +140,7 @@ describe('Host universal rich cards, Oasis snapshot capture, and VMPrint documen
     expect(noOasisRes.renderedCard?.data.mode).toBe('static');
     expect(noOasisRes.renderedCard?.data.interactive).toBe(false);
     expect(noOasisRes.renderedCard?.data.previewImagePath).toBeUndefined();
+    delete process.env.ROKBOT_OASIS_LOCAL;
 
     // 3. With Oasis available -> captures snapshot PNG to disk
     process.env.ROKBOT_OASIS_URL = `http://127.0.0.1:${port}`;
@@ -177,7 +186,7 @@ describe('Host universal rich cards, Oasis snapshot capture, and VMPrint documen
     expect(pdfRes.isError).toBeFalsy();
     expect(pdfRes.fileAttachment?.mimeType).toBe('application/pdf');
     expect(pdfRes.renderedCard?.cardType).toBe('document-card');
-    expect(pdfRes.renderedCard?.data.engine).toBe('vmprint');
+    expect(pdfRes.renderedCard?.data.engine).toBe('oasis');
     expect(pdfRes.renderedCard?.data.pageCount).toBeGreaterThanOrEqual(1);
     expect(pdfRes.renderedCard?.data.highlights).toEqual([
       'Universal Cards',
@@ -196,4 +205,27 @@ describe('Host universal rich cards, Oasis snapshot capture, and VMPrint documen
     expect(added.filter((e) => e.kind === 'render-card')).toHaveLength(1);
     expect(added.filter((e) => e.kind === 'send-message' && (e as { message?: { type?: string } }).message?.type === 'file')).toHaveLength(0);
   });
+
+  it('captures real PNG snapshots on interactive html-card using built-in default Oasis (no ROKBOT_OASIS_URL)', async () => {
+    delete process.env.ROKBOT_OASIS_URL;
+    delete process.env.ROKBOT_OASIS_LOCAL;
+    expect(isOasisAvailable()).toBe(true);
+
+    const { server, userId } = await bootTestHost();
+    const res = await server.kernel.tools.execute('main', userId, 'render_card', {
+      cardType: 'html-card',
+      title: 'Built-in Oasis Snapshot',
+      data: {
+        html: '<div style="padding:16px;background:#1d4ed8;color:#fff;font-family:sans-serif"><h3>实时快照</h3><button onclick="this.textContent=\'OK\'">Click</button></div>',
+      },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(res.renderedCard?.data.interactive).toBe(true);
+    expect(res.renderedCard?.data.snapshotEngine).toBe('oasis');
+    const snapPath = String(res.renderedCard?.data.previewImagePath ?? '');
+    expect(snapPath.length).toBeGreaterThan(0);
+    expect(fs.existsSync(snapPath)).toBe(true);
+    const pngHeader = fs.readFileSync(snapPath).subarray(0, 8).toString('hex');
+    expect(pngHeader).toBe('89504e470d0a1a0a');
+  }, 20_000);
 });
