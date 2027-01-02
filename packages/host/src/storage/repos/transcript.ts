@@ -6,6 +6,7 @@ import type { AgentRecord, ConversationTopicRow, SearchHitRow, CompactionArchive
 import {
   INTERNAL_PEER_CHANNEL,
   isChatEntry,
+  isInternalPeerEntry,
   extractBotReplyPreview,
   extractVisibleBotReplyText,
   isOffChatChannel,
@@ -113,6 +114,16 @@ export function getRecentVisibleBotReplyTexts(
   return out;
 }
 
+function isRealUserChatEntry(entry: TolerantTranscriptEntry): boolean {
+  if (entry.kind === 'user-attachment') return true;
+  return (
+    entry.kind === 'message' &&
+    (entry as { role?: unknown }).role === 'user' &&
+    !isOffChatChannel((entry as { channel?: unknown }).channel) &&
+    !isInternalPeerEntry(entry)
+  );
+}
+
 /**
  * Check whether a substantive non-progress finalized bot reply was already delivered for the
  * worker's target turn (or after the worker started) with no newer real user message in between.
@@ -123,23 +134,64 @@ export function hasRecentSubstantiveBotReplyForWorker(
   opts: { targetUserSeq?: number; startedAtMs: number; minLength?: number; speakerAgentId?: string },
 ): boolean {
   const minLength = Math.max(1, opts.minLength ?? 160);
+  const startedAtMs = Number.isFinite(opts.startedAtMs) ? Math.max(0, opts.startedAtMs) : 0;
   const hasTargetSeq =
     typeof opts.targetUserSeq === 'number' && Number.isFinite(opts.targetUserSeq) && opts.targetUserSeq > 0;
+  // Without `targetUserSeq` (ordinary user turns), anchor the window to the real user entry
+  // the worker was dispatched from rather than to `startedAtMs`. A streaming reply keeps the
+  // timestamp of its FIRST visible token, so a parent that starts answering, dispatches a
+  // worker mid-reply and then continues to a substantive answer would otherwise fall outside
+  // `timestamp_ms >= startedAtMs` and get woken again after it already replied (#828).
+  let anchorTimestampMs = startedAtMs;
+  if (!hasTargetSeq) {
+    const anchorCandidates = self.db
+      .prepare(
+        `SELECT payload_json, timestamp_ms FROM transcript_entries
+         WHERE agent_id = ? AND branched = 0
+           AND kind IN ('message', 'user-attachment')
+           AND timestamp_ms <= ?
+           AND (
+             kind = 'user-attachment'
+             OR (
+               json_extract(payload_json, '$.role') = 'user'
+               AND COALESCE(json_extract(payload_json, '$.channel'), '') NOT IN ('voice', '${INTERNAL_PEER_CHANNEL}')
+               AND COALESCE(json_extract(payload_json, '$.channel'), '') NOT LIKE 'voice:%'
+               AND COALESCE(json_extract(payload_json, '$.channel'), '') NOT LIKE 'meeting:%'
+               AND COALESCE(json_extract(payload_json, '$.channel'), '') NOT LIKE 'meeting-request:%'
+             )
+           )
+         ORDER BY seq DESC LIMIT 8`,
+      )
+      .all(agentId, startedAtMs) as Array<{ payload_json: string; timestamp_ms: number }>;
+    for (const cand of anchorCandidates) {
+      const parsed = safeJsonParse<TolerantTranscriptEntry | null>(cand.payload_json, null);
+      if (!parsed || !isRealUserChatEntry(parsed)) continue;
+      const candTs =
+        typeof (parsed as { timestampMs?: unknown }).timestampMs === 'number' &&
+        Number.isFinite((parsed as { timestampMs: number }).timestampMs)
+          ? (parsed as { timestampMs: number }).timestampMs
+          : Number(cand.timestamp_ms ?? 0);
+      anchorTimestampMs = Math.max(0, Math.min(Number(cand.timestamp_ms ?? candTs), candTs));
+      break;
+    }
+  }
   const rows = hasTargetSeq
     ? (self.db
         .prepare(
           `SELECT seq, payload_json, timestamp_ms FROM transcript_entries
            WHERE agent_id = ? AND seq > ? AND branched = 0
+             AND kind IN ('message', 'send-message', 'user-attachment')
            ORDER BY seq DESC LIMIT 80`,
         )
-        .all(agentId, opts.targetUserSeq) as Array<{ seq: number; payload_json: string; timestamp_ms: number }>)
+        .all(agentId, opts.targetUserSeq!) as Array<{ seq: number; payload_json: string; timestamp_ms: number }>)
     : (self.db
         .prepare(
           `SELECT seq, payload_json, timestamp_ms FROM transcript_entries
            WHERE agent_id = ? AND timestamp_ms >= ? AND branched = 0
+             AND kind IN ('message', 'send-message', 'user-attachment')
            ORDER BY seq DESC LIMIT 80`,
         )
-        .all(agentId, Math.max(0, opts.startedAtMs)) as Array<{
+        .all(agentId, anchorTimestampMs) as Array<{
         seq: number;
         payload_json: string;
         timestamp_ms: number;
@@ -154,16 +206,11 @@ export function hasRecentSubstantiveBotReplyForWorker(
       Number.isFinite((parsed as { timestampMs: number }).timestampMs)
         ? (parsed as { timestampMs: number }).timestampMs
         : Number(row.timestamp_ms ?? 0);
-    const isRealUserEntry =
-      (parsed.kind === 'message' &&
-        (parsed as { role?: string }).role === 'user' &&
-        !isOffChatChannel((parsed as { channel?: string }).channel)) ||
-      parsed.kind === 'user-attachment';
-    if (isRealUserEntry) {
-      if (hasTargetSeq || ts > opts.startedAtMs) {
+    if (isRealUserChatEntry(parsed)) {
+      if (hasTargetSeq || ts > startedAtMs || !foundSubstantiveReply) {
         return false;
       }
-      continue;
+      return true;
     }
     if (foundSubstantiveReply) continue;
     if (parsed.kind === 'send-message') {
