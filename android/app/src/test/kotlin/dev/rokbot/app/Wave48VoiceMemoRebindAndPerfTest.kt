@@ -13,12 +13,14 @@ import dev.rokbot.app.data.remote.HostEventStream
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.NormalizedChatItem
 import dev.rokbot.app.ui.chat.AudioBubbleCoordinator
+import dev.rokbot.app.ui.chat.PREF_VOICE_MEMO_AUTO_ADVANCE
 import dev.rokbot.app.ui.chat.VoiceMemoPlaybackEngine
 import dev.rokbot.app.ui.chat.VoiceMemoPlaybackRegistry
 import dev.rokbot.app.ui.chat.VoiceMemoSource
 import dev.rokbot.app.ui.chat.buildOrderedVoiceMemoSources
 import dev.rokbot.app.ui.chat.buildVoiceMemoKey
 import dev.rokbot.app.ui.chat.extractVoiceMemoPlaylistSignature
+import dev.rokbot.nativeapp.Storage
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -454,5 +456,456 @@ class Wave48VoiceMemoRebindAndPerfTest {
         } finally {
             VoiceMemoPlaybackEngine.resetForTest()
         }
+    }
+
+    @Test
+    fun `idle synthesizing assistant memo auto-plays on finalize despite memoKey changing and respects user cancel`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val synthRef = AttachmentRef(
+            kind = "audio",
+            fileName = "voice-e2.mp3",
+            transcript = "Next voice reply",
+            durationMs = 4000L,
+            audioStatus = "synthesizing"
+        )
+        val synthKey = buildVoiceMemoKey("bot-1", synthRef, "Next voice reply", 4000L, entryId = "e2")
+        val synthSrc = VoiceMemoSource(
+            memoKey = synthKey,
+            agentId = "bot-1",
+            entryId = "e2",
+            ref = synthRef,
+            isUser = false,
+            transcript = "Next voice reply",
+            estimatedFallbackMs = 4000L,
+            isZh = false,
+            repository = repository
+        )
+
+        val readyRef = AttachmentRef(
+            kind = "audio",
+            path = "/media/e2_final.mp3",
+            fileName = "e2_final.mp3",
+            transcript = "Next voice reply",
+            durationMs = 4000L,
+            audioStatus = "ready"
+        )
+        val readyKey = buildVoiceMemoKey("bot-1", readyRef, "Next voice reply", 4000L, entryId = "e2")
+        assertNotEquals(synthKey, readyKey)
+        val readySrc = synthSrc.copy(memoKey = readyKey, ref = readyRef)
+
+        // 1. M2 arrives synthesizing while coordinator is idle (currentSource is null)
+        VoiceMemoPlaybackEngine.onSourceUpdated(context, synthSrc)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // 2. M2 finalizes into a new memoKey -> must claim autoplay and start loading M2
+        VoiceMemoPlaybackEngine.onSourceUpdated(context, readySrc)
+        assertEquals(readyKey, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(readyKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+
+        // 3. If user explicitly cancels waiting during synthesis, finalizing under a new memoKey must NOT auto-play
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val synth3 = synthSrc.copy(
+            memoKey = buildVoiceMemoKey("bot-1", synthRef, "Next voice reply", 4000L, entryId = "e3"),
+            entryId = "e3"
+        )
+        val ready3 = readySrc.copy(
+            memoKey = buildVoiceMemoKey("bot-1", readyRef, "Next voice reply", 4000L, entryId = "e3"),
+            entryId = "e3"
+        )
+        VoiceMemoPlaybackEngine.togglePlay(context, synth3)
+        assertTrue(VoiceMemoPlaybackEngine.state.value.waitingForSynthesis)
+        VoiceMemoPlaybackEngine.togglePlay(context, synth3) // user cancels waiting
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        VoiceMemoPlaybackEngine.onSourceUpdated(context, ready3)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `direct ready assistant arrival auto-plays when idle without replaying initial history or older pages`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        fun readySource(entryId: String, isUser: Boolean = false): VoiceMemoSource {
+            val ref = AttachmentRef(
+                kind = "audio",
+                path = "/media/$entryId.mp3",
+                fileName = "$entryId.mp3",
+                transcript = "Transcript $entryId",
+                durationMs = 3000L,
+                audioStatus = "ready"
+            )
+            val key = buildVoiceMemoKey("bot-1", ref, ref.transcript, 3000L, entryId = entryId)
+            return VoiceMemoSource(
+                memoKey = key,
+                agentId = "bot-1",
+                entryId = entryId,
+                ref = ref,
+                isUser = isUser,
+                transcript = ref.transcript,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository
+            )
+        }
+
+        val m0 = readySource("e0")
+        val m1 = readySource("e1")
+        val u1 = readySource("u1", isUser = true)
+        val m2 = readySource("e2")
+
+        // Initial seed when chat finishes loading must NOT auto-play history
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m1), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // Prepending older history page must NOT auto-play
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m0, m1), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // Appending a user voice memo must NOT auto-play
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m0, m1, u1), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // Appending a brand-new ready assistant voice memo at the tail MUST auto-play
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m0, m1, u1, m2), allowAutoPlayNewArrivals = true)
+        assertEquals(m2.memoKey, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(m2.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `terminal player error releases coordinator activeKey so next voice memo can auto-play`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val ref1 = AttachmentRef(kind = "audio", path = "/media/e1.mp3", fileName = "e1.mp3", durationMs = 3000L)
+        val key1 = buildVoiceMemoKey("bot-1", ref1, null, 3000L, entryId = "e1")
+        val src1 = VoiceMemoSource(
+            memoKey = key1,
+            agentId = "bot-1",
+            entryId = "e1",
+            ref = ref1,
+            isUser = false,
+            transcript = null,
+            estimatedFallbackMs = 3000L,
+            isZh = false,
+            repository = repository
+        )
+
+        VoiceMemoPlaybackEngine.prepareActiveSlot(src1, waiting = false, loading = false)
+        AudioBubbleCoordinator.activate(key1)
+        assertEquals(key1, AudioBubbleCoordinator.activeMemoKey.value)
+
+        VoiceMemoPlaybackEngine.handleTerminalPlayerError(key1, "Decoder failed")
+        assertEquals("Decoder failed", VoiceMemoPlaybackEngine.state.value.loadError)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertTrue(AudioBubbleCoordinator.claimAutoPlayIfIdle("bot-1:e2:/media/e2.mp3"))
+    }
+
+    @Test
+    fun `autoAdvanceEnabled persists across cold restarts via Storage prefs`() {
+        Storage.setStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0")
+        try {
+            AudioBubbleCoordinator.resetForTest()
+
+            AudioBubbleCoordinator.ensureAutoAdvanceLoaded(context)
+            assertFalse(AudioBubbleCoordinator.autoAdvanceEnabled.value)
+
+            // Enabling persists "1"
+            assertTrue(AudioBubbleCoordinator.toggleAutoAdvance(context))
+            assertEquals("1", Storage.getStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0"))
+
+            // Simulate process restart (in-memory reset) and reload from prefs
+            AudioBubbleCoordinator.resetForTest()
+            assertFalse(AudioBubbleCoordinator.autoAdvanceEnabled.value)
+            AudioBubbleCoordinator.ensureAutoAdvanceLoaded(context)
+            assertTrue(AudioBubbleCoordinator.autoAdvanceEnabled.value)
+
+            // Disabling persists "0"
+            AudioBubbleCoordinator.setAutoAdvanceEnabled(false, context)
+            assertEquals("0", Storage.getStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0"))
+            AudioBubbleCoordinator.resetForTest()
+            AudioBubbleCoordinator.ensureAutoAdvanceLoaded(context)
+            assertFalse(AudioBubbleCoordinator.autoAdvanceEnabled.value)
+        } finally {
+            Storage.setStringPref(context, PREF_VOICE_MEMO_AUTO_ADVANCE, "0")
+        }
+    }
+
+    @Test
+    fun `stopIfAgent clears sawSynthesizingKeys so re-entering chat does not auto-play already finalized memos`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val synthRef = AttachmentRef(
+            kind = "audio",
+            fileName = "voice-reenter.mp3",
+            transcript = "Synthesizing before leave",
+            durationMs = 4000L,
+            audioStatus = "synthesizing"
+        )
+        val synthKey = buildVoiceMemoKey("bot-1", synthRef, synthRef.transcript, 4000L, entryId = "e10")
+        val synthSrc = VoiceMemoSource(
+            memoKey = synthKey,
+            agentId = "bot-1",
+            entryId = "e10",
+            ref = synthRef,
+            isUser = false,
+            transcript = synthRef.transcript,
+            estimatedFallbackMs = 4000L,
+            isZh = false,
+            repository = repository
+        )
+
+        val readyRef = AttachmentRef(
+            kind = "audio",
+            path = "/media/e10_final.mp3",
+            fileName = "e10_final.mp3",
+            transcript = synthRef.transcript,
+            durationMs = 4000L,
+            audioStatus = "ready"
+        )
+        val readyKey = buildVoiceMemoKey("bot-1", readyRef, readyRef.transcript, 4000L, entryId = "e10")
+        val readySrc = synthSrc.copy(memoKey = readyKey, ref = readyRef)
+
+        // Session 1: seed empty chat, then e10 arrives synthesizing and is recorded in sawSynthesizingKeys
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", emptyList(), allowAutoPlayNewArrivals = true)
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(synthSrc), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // User leaves chat -> stopIfAgent cleans up per-agent state including sawSynthesizingKeys
+        VoiceMemoPlaybackEngine.stopIfAgent("bot-1")
+
+        // Session 2: user re-enters chat after e10 has already finalized on Host.
+        // First updatePlaylistSources (both pre-seed and initial seed) MUST NOT auto-play historical ready e10.
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(readySrc), allowAutoPlayNewArrivals = false)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(readySrc), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+
+        // Also verify baseline snapshot clears any stray saw marker even if stopIfAgent was not called
+        VoiceMemoPlaybackEngine.onSourceUpdated(context, synthSrc) // manually seed stray saw marker
+        VoiceMemoPlaybackEngine.stopIfAgent("bot-2") // unrelated agent
+        // Simulate fresh chat session for bot-3 where stray marker exists before seeding
+        val b3Synth = synthSrc.copy(
+            memoKey = buildVoiceMemoKey("bot-3", synthRef, synthRef.transcript, 4000L, entryId = "e30"),
+            agentId = "bot-3",
+            entryId = "e30"
+        )
+        val b3Ready = readySrc.copy(
+            memoKey = buildVoiceMemoKey("bot-3", readyRef, readyRef.transcript, 4000L, entryId = "e30"),
+            agentId = "bot-3",
+            entryId = "e30"
+        )
+        VoiceMemoPlaybackEngine.onSourceUpdated(context, b3Synth)
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-3", listOf(b3Ready), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `tail assistant memo arriving while loading older history still auto-plays once pagination settles`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        fun readySource(entryId: String): VoiceMemoSource {
+            val ref = AttachmentRef(
+                kind = "audio",
+                path = "/media/$entryId.mp3",
+                fileName = "$entryId.mp3",
+                transcript = "Transcript $entryId",
+                durationMs = 3000L,
+                audioStatus = "ready"
+            )
+            val key = buildVoiceMemoKey("bot-1", ref, ref.transcript, 3000L, entryId = entryId)
+            return VoiceMemoSource(
+                memoKey = key,
+                agentId = "bot-1",
+                entryId = entryId,
+                ref = ref,
+                isUser = false,
+                transcript = ref.transcript,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository
+            )
+        }
+
+        val m0 = readySource("e0")
+        val m1 = readySource("e1")
+        val m2 = readySource("e2")
+
+        // Seed chat with m1
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m1), allowAutoPlayNewArrivals = true)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // While loading older history (allowAutoPlayNewArrivals = false), m0 is prepended AND new m2 arrives at tail
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m0, m1, m2), allowAutoPlayNewArrivals = false)
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // Once pagination finishes (allowAutoPlayNewArrivals = true), m0 is still suppressed while tail m2 auto-plays
+        VoiceMemoPlaybackEngine.updatePlaylistSources(context, "bot-1", listOf(m0, m1, m2), allowAutoPlayNewArrivals = true)
+        assertEquals(m2.memoKey, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(m2.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `synthesizing assistant memo finalized during older history load still auto-plays when allow resumes`() {
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val synthRef = AttachmentRef(
+            kind = "audio",
+            fileName = "voice-e20.mp3",
+            transcript = "Synthesizing during pagination",
+            durationMs = 4000L,
+            audioStatus = "synthesizing"
+        )
+        val synthKey = buildVoiceMemoKey("bot-1", synthRef, synthRef.transcript, 4000L, entryId = "e20")
+        val synthSrc = VoiceMemoSource(
+            memoKey = synthKey,
+            agentId = "bot-1",
+            entryId = "e20",
+            ref = synthRef,
+            isUser = false,
+            transcript = synthRef.transcript,
+            estimatedFallbackMs = 4000L,
+            isZh = false,
+            repository = repository,
+            entrySeq = 20L
+        )
+
+        val readyRef = AttachmentRef(
+            kind = "audio",
+            path = "/media/e20_final.mp3",
+            fileName = "e20_final.mp3",
+            transcript = synthRef.transcript,
+            durationMs = 4000L,
+            audioStatus = "ready"
+        )
+        val readyKey = buildVoiceMemoKey("bot-1", readyRef, readyRef.transcript, 4000L, entryId = "e20")
+        val readySrc = synthSrc.copy(memoKey = readyKey, ref = readyRef)
+
+        // 1. Seed with the synthesizing assistant memo
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = listOf(synthSrc),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 20L
+        )
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // 2. While loading older history (allow = false), the synthesizing memo finalizes -> do NOT play on this frame
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = listOf(readySrc),
+            allowAutoPlayNewArrivals = false,
+            chatHighWaterSeq = 20L
+        )
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        // 3. Pagination settles (allow = true, same list) -> preserved saw marker triggers auto-play
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = listOf(readySrc),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 20L
+        )
+        assertEquals(readyKey, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(readyKey, VoiceMemoPlaybackEngine.state.value.activeKey)
+    }
+
+    @Test
+    fun `empty voice window seed blocks older paginated voice memos while allowing new tail voice arrival`() {
+        fun readySource(entryId: String, seq: Long): VoiceMemoSource {
+            val ref = AttachmentRef(
+                kind = "audio",
+                path = "/media/$entryId.mp3",
+                fileName = "$entryId.mp3",
+                transcript = "Transcript $entryId",
+                durationMs = 3000L,
+                audioStatus = "ready"
+            )
+            val key = buildVoiceMemoKey("bot-1", ref, ref.transcript, 3000L, entryId = entryId)
+            return VoiceMemoSource(
+                memoKey = key,
+                agentId = "bot-1",
+                entryId = entryId,
+                ref = ref,
+                isUser = false,
+                transcript = ref.transcript,
+                estimatedFallbackMs = 3000L,
+                isZh = false,
+                repository = repository,
+                entrySeq = seq
+            )
+        }
+
+        // Case A: Text-only recent window (seq up to 100) seeds with empty voice list;
+        // older paginated voice memo (seq 50) arriving atomically with allow=true MUST NOT auto-play.
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val olderMemo = readySource("e50", seq = 50L)
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = emptyList(),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 100L
+        )
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = listOf(olderMemo),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 100L
+        )
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertNull(VoiceMemoPlaybackEngine.state.value.activeKey)
+
+        // Case B: From the same empty voice seed (highWaterSeq = 100), a genuinely new tail voice memo (seq 101)
+        // MUST auto-play.
+        AudioBubbleCoordinator.resetForTest()
+        VoiceMemoPlaybackEngine.attachCoordinatorHooks()
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+
+        val newTailMemo = readySource("e101", seq = 101L)
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = emptyList(),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 100L
+        )
+        VoiceMemoPlaybackEngine.updatePlaylistSources(
+            context = context,
+            agentId = "bot-1",
+            sources = listOf(newTailMemo),
+            allowAutoPlayNewArrivals = true,
+            chatHighWaterSeq = 101L
+        )
+        assertEquals(newTailMemo.memoKey, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(newTailMemo.memoKey, VoiceMemoPlaybackEngine.state.value.activeKey)
     }
 }

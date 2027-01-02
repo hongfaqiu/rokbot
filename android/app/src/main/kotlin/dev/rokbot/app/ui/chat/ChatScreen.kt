@@ -1561,7 +1561,8 @@ internal data class VoiceMemoPlaylistSignatureEntry(
     val peaks: List<Float>? = null,
     val tileTranscript: String? = null,
     val resolvedTranscript: String? = null,
-    val attachmentIndex: Int = 0
+    val attachmentIndex: Int = 0,
+    val entrySeq: Long = 0L
 )
 
 internal fun extractVoiceMemoPlaylistSignature(
@@ -1587,7 +1588,8 @@ internal fun extractVoiceMemoPlaylistSignature(
                                 isTextOnly = false,
                                 ref = ref,
                                 resolvedTranscript = resolvedTranscript,
-                                attachmentIndex = audioIndex++
+                                attachmentIndex = audioIndex++,
+                                entrySeq = item.seq
                             )
                         )
                     }
@@ -1601,7 +1603,8 @@ internal fun extractVoiceMemoPlaylistSignature(
                             isTextOnly = true,
                             ref = null,
                             resolvedTranscript = item.content,
-                            attachmentIndex = -1
+                            attachmentIndex = -1,
+                            entrySeq = item.seq
                         )
                     )
                 }
@@ -1622,7 +1625,8 @@ internal fun extractVoiceMemoPlaylistSignature(
                                 isTextOnly = false,
                                 ref = ref,
                                 resolvedTranscript = resolvedTranscript,
-                                attachmentIndex = idx
+                                attachmentIndex = idx,
+                                entrySeq = item.seq
                             )
                         )
                     }
@@ -1641,7 +1645,8 @@ internal fun extractVoiceMemoPlaylistSignature(
                             peaks = item.peaks,
                             tileTranscript = item.transcript,
                             resolvedTranscript = resolvedTranscript,
-                            attachmentIndex = 0
+                            attachmentIndex = 0,
+                            entrySeq = item.seq
                         )
                     )
                 }
@@ -1682,7 +1687,8 @@ internal fun buildOrderedVoiceMemoSources(
                         estimatedFallbackMs = fallbackMs,
                         isZh = isZh,
                         repository = repository,
-                        attachmentIndex = entry.attachmentIndex
+                        attachmentIndex = entry.attachmentIndex,
+                        entrySeq = entry.entrySeq
                     )
                 )
             } else {
@@ -1708,7 +1714,8 @@ internal fun buildOrderedVoiceMemoSources(
                         estimatedFallbackMs = fallbackMs,
                         isZh = isZh,
                         repository = repository,
-                        attachmentIndex = entry.attachmentIndex
+                        attachmentIndex = entry.attachmentIndex,
+                        entrySeq = entry.entrySeq
                     )
                 )
             }
@@ -4363,8 +4370,31 @@ fun ChatScreen(
     val orderedVoiceMemos = remember(orderedVoiceMemoSources) {
         orderedVoiceMemoSources.map { it.memoKey to (it.entryId ?: "") }
     }
-    LaunchedEffect(agentId, orderedVoiceMemoSources, isBackSwipePreview) {
+    val chatHighWaterSeq = remember(chatState.normalizedItems) {
+        chatState.normalizedItems.maxOfOrNull { item ->
+            if (!item.entryId.startsWith("local-") && item.seq > 0L) item.seq else 0L
+        } ?: 0L
+    }
+    LaunchedEffect(
+        agentId,
+        orderedVoiceMemoSources,
+        chatHighWaterSeq,
+        isBackSwipePreview,
+        openChatFinished,
+        chatState.hasLoadedServerWindow,
+        chatState.isLoadingOlder
+    ) {
         if (!isBackSwipePreview) {
+            AudioBubbleCoordinator.ensureAutoAdvanceLoaded(context)
+            VoiceMemoPlaybackEngine.updatePlaylistSources(
+                context = context,
+                agentId = agentId,
+                sources = orderedVoiceMemoSources,
+                allowAutoPlayNewArrivals = openChatFinished &&
+                    chatState.hasLoadedServerWindow &&
+                    !chatState.isLoadingOlder,
+                chatHighWaterSeq = chatHighWaterSeq
+            )
             AudioBubbleCoordinator.updatePlaylistOrder(
                 agentId = agentId,
                 orderedMemos = orderedVoiceMemos,
@@ -4372,7 +4402,6 @@ fun ChatScreen(
                     scope.launch { jumpToEntry(targetEntryId, pulseHighlight = false) }
                 }
             )
-            VoiceMemoPlaybackEngine.updatePlaylistSources(context, agentId, orderedVoiceMemoSources)
         }
     }
 

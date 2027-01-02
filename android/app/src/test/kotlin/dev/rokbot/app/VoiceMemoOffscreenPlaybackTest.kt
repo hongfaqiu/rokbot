@@ -256,4 +256,94 @@ class VoiceMemoOffscreenPlaybackTest {
         AudioBubbleCoordinator.detachView("bot-1:e1:/audio/final.mp3")
         assertEquals("bot-1:e1:/audio/final.mp3", AudioBubbleCoordinator.activeMemoKey.value)
     }
+
+    @Test
+    fun `updatePlaylistOrder rebinds pendingAutoStartKey when offscreen synthesizing memo finalizes and clears if removed`() {
+        val engineStarted = mutableListOf<String>()
+        val scrolledTo = mutableListOf<String>()
+        val engineAvailable = mutableSetOf<String>()
+
+        AudioBubbleCoordinator.installEngineHooks(
+            onPauseFallback = {},
+            onAutoStartFallback = { key ->
+                if (key in engineAvailable) {
+                    engineStarted += key
+                    true
+                } else {
+                    false
+                }
+            },
+            ownsKey = { false }
+        )
+
+        val k1 = "bot-1:e1:/audio/m1.mp3"
+        val k2Synth = "bot-1:e2:voice-e2.mp3:111:3000"
+        val k2Ready = "bot-1:e2:/audio/m2.mp3"
+
+        AudioBubbleCoordinator.updatePlaylistOrder(
+            agentId = "bot-1",
+            orderedMemos = listOf(k1 to "e1", k2Synth to "e2"),
+            onScrollToEntry = { scrolledTo += it }
+        )
+        AudioBubbleCoordinator.setAutoAdvanceEnabled(true)
+        AudioBubbleCoordinator.activate(k1)
+
+        // k2Synth is off-screen and not in engine yet -> sets pendingAutoStartKey = k2Synth and scrolls to e2
+        assertTrue(AudioBubbleCoordinator.onPlaybackEnded(k1))
+        assertEquals(listOf("e2"), scrolledTo)
+        assertEquals(k2Synth, AudioBubbleCoordinator.activeMemoKey.value)
+
+        // Before view attaches, k2 finishes synthesis and its key changes k2Synth -> k2Ready
+        engineAvailable.add(k2Ready)
+        AudioBubbleCoordinator.updatePlaylistOrder(
+            agentId = "bot-1",
+            orderedMemos = listOf(k1 to "e1", k2Ready to "e2"),
+            onScrollToEntry = { scrolledTo += it }
+        )
+        assertEquals(listOf(k2Ready), engineStarted)
+        assertEquals(k2Ready, AudioBubbleCoordinator.activeMemoKey.value)
+
+        // If a pending target disappears from the playlist, pending lock clears so claimAutoPlayIfIdle is not wedged
+        val k3Synth = "bot-1:e3:voice-e3.mp3:222:3000"
+        AudioBubbleCoordinator.updatePlaylistOrder(
+            agentId = "bot-1",
+            orderedMemos = listOf(k2Ready to "e2", k3Synth to "e3"),
+            onScrollToEntry = { scrolledTo += it }
+        )
+        assertTrue(AudioBubbleCoordinator.onPlaybackEnded(k2Ready))
+        assertEquals(k3Synth, AudioBubbleCoordinator.activeMemoKey.value)
+        assertFalse(AudioBubbleCoordinator.claimAutoPlayIfIdle("bot-1:e4:/audio/m4.mp3"))
+
+        // Remove e3 from playlist -> stale pendingAutoStartKey & activeKey are cleared
+        AudioBubbleCoordinator.updatePlaylistOrder(
+            agentId = "bot-1",
+            orderedMemos = listOf(k2Ready to "e2"),
+            onScrollToEntry = { scrolledTo += it }
+        )
+        assertNull(AudioBubbleCoordinator.activeMemoKey.value)
+        assertTrue(AudioBubbleCoordinator.claimAutoPlayIfIdle("bot-1:e4:/audio/m4.mp3"))
+
+        // Multi-attachment entry: pending second attachment rebinds to ordinal 1, not ordinal 0
+        AudioBubbleCoordinator.pauseActive()
+        val kMulti0 = "bot-1:e5:/audio/att0.mp3"
+        val kMulti1Synth = "bot-1:e5:voice-e5-1.mp3:555:3000"
+        val kMulti1Ready = "bot-1:e5:/audio/att1.mp3"
+        AudioBubbleCoordinator.updatePlaylistOrder(
+            agentId = "bot-1",
+            orderedMemos = listOf(kMulti0 to "e5", kMulti1Synth to "e5"),
+            onScrollToEntry = { scrolledTo += it }
+        )
+        AudioBubbleCoordinator.activate(kMulti0)
+        assertTrue(AudioBubbleCoordinator.onPlaybackEnded(kMulti0))
+        assertEquals(kMulti1Synth, AudioBubbleCoordinator.activeMemoKey.value)
+
+        engineAvailable.add(kMulti1Ready)
+        AudioBubbleCoordinator.updatePlaylistOrder(
+            agentId = "bot-1",
+            orderedMemos = listOf(kMulti0 to "e5", kMulti1Ready to "e5"),
+            onScrollToEntry = { scrolledTo += it }
+        )
+        assertEquals(kMulti1Ready, AudioBubbleCoordinator.activeMemoKey.value)
+        assertEquals(listOf(k2Ready, kMulti1Ready), engineStarted)
+    }
 }

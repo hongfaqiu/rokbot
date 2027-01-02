@@ -80,6 +80,7 @@ import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotSandTokens
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
+import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -152,6 +153,8 @@ internal fun buildVoiceMemoKey(
     return if (cleanEntryId != null) "$agentId:$cleanEntryId:$disambiguator" else "$agentId:$disambiguator"
 }
 
+internal const val PREF_VOICE_MEMO_AUTO_ADVANCE = "voice_memo_auto_advance"
+
 internal object AudioBubbleCoordinator {
     private data class Entry(
         val onStart: () -> Unit,
@@ -165,16 +168,49 @@ internal object AudioBubbleCoordinator {
     private var playlistKeys: List<String> = emptyList()
     private var playlistEntryByKey: Map<String, String> = emptyMap()
     private var pendingAutoStartKey: String? = null
+    private var pendingAutoStartEntryId: String? = null
+    private var pendingAutoStartEntryOrdinal: Int = 0
     private var scrollToEntryCallback: ((String) -> Unit)? = null
     private var enginePauseFallback: ((String) -> Unit)? = null
     private var engineAutoStartFallback: ((String) -> Boolean)? = null
     private var engineOwnsKeyCheck: ((String) -> Boolean)? = null
+    private var appContextForPrefs: Context? = null
+    private var autoAdvanceLoadedFromPrefs: Boolean = false
+    private var autoAdvanceMutationSeq: Long = 0L
     private val _autoAdvanceEnabled = MutableStateFlow(false)
     val autoAdvanceEnabled: StateFlow<Boolean> = _autoAdvanceEnabled.asStateFlow()
     private val _activeMemoKey = MutableStateFlow<String?>(null)
     val activeMemoKey: StateFlow<String?> = _activeMemoKey.asStateFlow()
     private val _lastInteractedMemoKey = MutableStateFlow<String?>(null)
     val lastInteractedMemoKey: StateFlow<String?> = _lastInteractedMemoKey.asStateFlow()
+
+    fun ensureAutoAdvanceLoaded(context: Context) {
+        val app = context.applicationContext ?: context
+        val seqAtStart: Long? = synchronized(lock) {
+            appContextForPrefs = app
+            if (autoAdvanceLoadedFromPrefs) {
+                null
+            } else {
+                autoAdvanceLoadedFromPrefs = true
+                autoAdvanceMutationSeq
+            }
+        }
+        if (seqAtStart != null) {
+            val persisted = runCatching {
+                Storage.getStringPref(app, PREF_VOICE_MEMO_AUTO_ADVANCE, "0") == "1"
+            }.getOrDefault(false)
+            synchronized(lock) {
+                if (autoAdvanceMutationSeq == seqAtStart) {
+                    _autoAdvanceEnabled.value = persisted
+                    if (!persisted) {
+                        pendingAutoStartKey = null
+                        pendingAutoStartEntryId = null
+                        pendingAutoStartEntryOrdinal = 0
+                    }
+                }
+            }
+        }
+    }
 
     internal fun installEngineHooks(
         onPauseFallback: (String) -> Unit,
@@ -201,11 +237,73 @@ internal object AudioBubbleCoordinator {
         orderedMemos: List<Pair<String, String>>,
         onScrollToEntry: ((String) -> Unit)? = null
     ) {
+        var autoStartAction: (() -> Unit)? = null
+        var engineAutoStartKey: String? = null
+        var engineAutoStartFn: ((String) -> Boolean)? = null
         synchronized(lock) {
             playlistAgentId = agentId
             playlistKeys = orderedMemos.map { it.first }
             playlistEntryByKey = orderedMemos.toMap()
             scrollToEntryCallback = onScrollToEntry
+
+            val pendingKey = pendingAutoStartKey
+            if (pendingKey != null && pendingKey !in playlistEntryByKey) {
+                val targetEntryId = pendingAutoStartEntryId
+                val targetOrdinal = pendingAutoStartEntryOrdinal
+                val reboundKey = if (!targetEntryId.isNullOrBlank()) {
+                    val matching = orderedMemos.filter { it.second == targetEntryId }
+                    matching.getOrNull(targetOrdinal)?.first ?: matching.firstOrNull()?.first
+                } else {
+                    null
+                }
+                if (reboundKey != null && _autoAdvanceEnabled.value) {
+                    pendingAutoStartKey = reboundKey
+                    if (activeKey == pendingKey) {
+                        activeKey = reboundKey
+                        _activeMemoKey.value = reboundKey
+                    }
+                    if (_lastInteractedMemoKey.value == pendingKey) {
+                        _lastInteractedMemoKey.value = reboundKey
+                    }
+                    val registered = entries[reboundKey]
+                    if (registered != null) {
+                        pendingAutoStartKey = null
+                        pendingAutoStartEntryId = null
+                        pendingAutoStartEntryOrdinal = 0
+                        activeKey = reboundKey
+                        _activeMemoKey.value = reboundKey
+                        _lastInteractedMemoKey.value = reboundKey
+                        autoStartAction = registered.onStart
+                    } else {
+                        engineAutoStartKey = reboundKey
+                        engineAutoStartFn = engineAutoStartFallback
+                    }
+                } else {
+                    pendingAutoStartKey = null
+                    pendingAutoStartEntryId = null
+                    pendingAutoStartEntryOrdinal = 0
+                    if (activeKey == pendingKey) {
+                        activeKey = null
+                        _activeMemoKey.value = null
+                    }
+                }
+            }
+        }
+        if (autoStartAction != null) {
+            autoStartAction?.invoke()
+        } else if (engineAutoStartKey != null && engineAutoStartFn != null) {
+            if (engineAutoStartFn!!.invoke(engineAutoStartKey!!)) {
+                synchronized(lock) {
+                    if (pendingAutoStartKey == engineAutoStartKey) {
+                        pendingAutoStartKey = null
+                        pendingAutoStartEntryId = null
+                        pendingAutoStartEntryOrdinal = 0
+                    }
+                    activeKey = engineAutoStartKey
+                    _activeMemoKey.value = engineAutoStartKey
+                    _lastInteractedMemoKey.value = engineAutoStartKey
+                }
+            }
         }
     }
 
@@ -216,6 +314,8 @@ internal object AudioBubbleCoordinator {
                 playlistKeys = emptyList()
                 playlistEntryByKey = emptyMap()
                 pendingAutoStartKey = null
+                pendingAutoStartEntryId = null
+                pendingAutoStartEntryOrdinal = 0
                 scrollToEntryCallback = null
             }
         }
@@ -226,6 +326,8 @@ internal object AudioBubbleCoordinator {
             entries[memoKey] = Entry(onStart = onStart, onPause = onPause)
             if (pendingAutoStartKey == memoKey && _autoAdvanceEnabled.value) {
                 pendingAutoStartKey = null
+                pendingAutoStartEntryId = null
+                pendingAutoStartEntryOrdinal = 0
                 activeKey = memoKey
                 _activeMemoKey.value = memoKey
                 _lastInteractedMemoKey.value = memoKey
@@ -286,6 +388,8 @@ internal object AudioBubbleCoordinator {
         synchronized(lock) {
             if (pendingAutoStartKey != memoKey) {
                 pendingAutoStartKey = null
+                pendingAutoStartEntryId = null
+                pendingAutoStartEntryOrdinal = 0
             }
             val prevKey = activeKey
             if (prevKey != null && prevKey != memoKey) {
@@ -313,6 +417,8 @@ internal object AudioBubbleCoordinator {
         var fallbackFn: ((String) -> Unit)? = null
         synchronized(lock) {
             pendingAutoStartKey = null
+            pendingAutoStartEntryId = null
+            pendingAutoStartEntryOrdinal = 0
             val key = activeKey ?: return@synchronized
             if (memoKey != null && key != memoKey) return@synchronized
             activeKey = null
@@ -355,6 +461,8 @@ internal object AudioBubbleCoordinator {
                 val registeredNext = entries[nextKey]
                 if (registeredNext != null) {
                     pendingAutoStartKey = null
+                    pendingAutoStartEntryId = null
+                    pendingAutoStartEntryOrdinal = 0
                     activeKey = nextKey
                     _activeMemoKey.value = nextKey
                     _lastInteractedMemoKey.value = nextKey
@@ -375,6 +483,8 @@ internal object AudioBubbleCoordinator {
             if (started) {
                 synchronized(lock) {
                     pendingAutoStartKey = null
+                    pendingAutoStartEntryId = null
+                    pendingAutoStartEntryOrdinal = 0
                     activeKey = engineAutoStartKey
                     _activeMemoKey.value = engineAutoStartKey
                     _lastInteractedMemoKey.value = engineAutoStartKey
@@ -385,10 +495,22 @@ internal object AudioBubbleCoordinator {
         if (pendingFallbackKey != null) {
             synchronized(lock) {
                 pendingAutoStartKey = pendingFallbackKey
+                val targetEntryId = playlistEntryByKey[pendingFallbackKey]?.takeIf { it.isNotBlank() }
+                pendingAutoStartEntryId = targetEntryId
+                pendingAutoStartEntryOrdinal = if (targetEntryId != null) {
+                    val idx = playlistKeys.indexOf(pendingFallbackKey)
+                    if (idx > 0) {
+                        playlistKeys.subList(0, idx).count { playlistEntryByKey[it] == targetEntryId }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
                 activeKey = pendingFallbackKey
                 _activeMemoKey.value = pendingFallbackKey
                 _lastInteractedMemoKey.value = pendingFallbackKey
-                scrollTargetEntryId = playlistEntryByKey[pendingFallbackKey]
+                scrollTargetEntryId = targetEntryId
             }
             if (!scrollTargetEntryId.isNullOrBlank()) {
                 scrollToEntryCallback?.invoke(scrollTargetEntryId!!)
@@ -411,20 +533,46 @@ internal object AudioBubbleCoordinator {
         }
     }
 
-    fun setAutoAdvanceEnabled(enabled: Boolean) {
-        synchronized(lock) {
+    fun setAutoAdvanceEnabled(enabled: Boolean, context: Context? = null) {
+        val prefsCtx: Context? = synchronized(lock) {
+            if (context != null) appContextForPrefs = context.applicationContext ?: context
+            autoAdvanceLoadedFromPrefs = true
+            autoAdvanceMutationSeq += 1L
             _autoAdvanceEnabled.value = enabled
-            if (!enabled) pendingAutoStartKey = null
+            if (!enabled) {
+                pendingAutoStartKey = null
+                pendingAutoStartEntryId = null
+                pendingAutoStartEntryOrdinal = 0
+            }
+            appContextForPrefs
+        }
+        if (prefsCtx != null) {
+            runCatching {
+                Storage.setStringPref(prefsCtx, PREF_VOICE_MEMO_AUTO_ADVANCE, if (enabled) "1" else "0")
+            }
         }
     }
 
-    fun toggleAutoAdvance(): Boolean {
-        return synchronized(lock) {
-            val next = !_autoAdvanceEnabled.value
-            _autoAdvanceEnabled.value = next
-            if (!next) pendingAutoStartKey = null
-            next
+    fun toggleAutoAdvance(context: Context? = null): Boolean {
+        val (next, prefsCtx) = synchronized(lock) {
+            if (context != null) appContextForPrefs = context.applicationContext ?: context
+            autoAdvanceLoadedFromPrefs = true
+            autoAdvanceMutationSeq += 1L
+            val updated = !_autoAdvanceEnabled.value
+            _autoAdvanceEnabled.value = updated
+            if (!updated) {
+                pendingAutoStartKey = null
+                pendingAutoStartEntryId = null
+                pendingAutoStartEntryOrdinal = 0
+            }
+            updated to appContextForPrefs
         }
+        if (prefsCtx != null) {
+            runCatching {
+                Storage.setStringPref(prefsCtx, PREF_VOICE_MEMO_AUTO_ADVANCE, if (next) "1" else "0")
+            }
+        }
+        return next
     }
 
     internal fun resetForTest() {
@@ -435,7 +583,12 @@ internal object AudioBubbleCoordinator {
             playlistKeys = emptyList()
             playlistEntryByKey = emptyMap()
             pendingAutoStartKey = null
+            pendingAutoStartEntryId = null
+            pendingAutoStartEntryOrdinal = 0
             scrollToEntryCallback = null
+            appContextForPrefs = null
+            autoAdvanceLoadedFromPrefs = false
+            autoAdvanceMutationSeq += 1L
             _activeMemoKey.value = null
             _lastInteractedMemoKey.value = null
             _autoAdvanceEnabled.value = false
@@ -626,12 +779,18 @@ internal data class VoiceMemoSource(
     val estimatedFallbackMs: Long,
     val isZh: Boolean,
     val repository: ChatRepository,
-    val attachmentIndex: Int = 0
+    val attachmentIndex: Int = 0,
+    val entrySeq: Long = 0L
 ) {
     val hasAudioSource: Boolean get() = !ref.resolvedPath.isNullOrBlank()
     val isSynthesizing: Boolean get() = !hasAudioSource && ref.resolvedAudioStatus == "synthesizing"
     val isSynthesisFailed: Boolean get() = !hasAudioSource && ref.resolvedAudioStatus == "failed"
     val hasLiveStream: Boolean get() = isSynthesizing && !ref.resolvedLiveStreamUrl.isNullOrBlank()
+    /** Stable identity across synthesizing -> ready key transitions when entryId is present. */
+    val stableIdentityKey: String
+        get() = entryId?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { "$agentId:$it:$attachmentIndex" }
+            ?: memoKey
 }
 
 internal data class VoiceMemoEngineState(
@@ -695,6 +854,10 @@ internal object VoiceMemoPlaybackEngine {
     }
     private val playlistSources = LinkedHashMap<String, VoiceMemoSource>()
     private val playlistAgentIds = HashMap<String, String>()
+    private val knownPlaylistIdentitiesByAgent = HashMap<String, MutableSet<String>>()
+    private val lastKnownTailIdentityByAgent = HashMap<String, String>()
+    private val seededHighWaterSeqByAgent = HashMap<String, Long>()
+    private val seededPlaylistAgents = HashSet<String>()
 
     private val _state = MutableStateFlow(VoiceMemoEngineState())
     val state: StateFlow<VoiceMemoEngineState> = _state.asStateFlow()
@@ -803,7 +966,7 @@ internal object VoiceMemoPlaybackEngine {
             return
         }
         if (st.activeKey == source.memoKey && st.waitingForSynthesis) {
-            synchronized(lock) { suppressedAutoPlayKeys.add(source.memoKey) }
+            synchronized(lock) { suppressedAutoPlayKeys.add(source.stableIdentityKey) }
             releasePlayerAndClear(keepLastSpeed = true)
             AudioBubbleCoordinator.pauseActive(source.memoKey)
             return
@@ -815,8 +978,8 @@ internal object VoiceMemoPlaybackEngine {
         }
         if (source.isSynthesizing && !source.hasLiveStream) {
             synchronized(lock) {
-                suppressedAutoPlayKeys.remove(source.memoKey)
-                sawSynthesizingKeys.add(source.memoKey)
+                suppressedAutoPlayKeys.remove(source.stableIdentityKey)
+                sawSynthesizingKeys.add(source.stableIdentityKey)
             }
             prepareActiveSlot(source, waiting = true, loading = false)
             AudioBubbleCoordinator.activate(source.memoKey)
@@ -833,8 +996,8 @@ internal object VoiceMemoPlaybackEngine {
         captureContext(context)
         val targetEntryId = source.entryId?.takeIf { it.isNotBlank() } ?: return
         synchronized(lock) {
-            suppressedAutoPlayKeys.remove(source.memoKey)
-            sawSynthesizingKeys.add(source.memoKey)
+            suppressedAutoPlayKeys.remove(source.stableIdentityKey)
+            sawSynthesizingKeys.add(source.stableIdentityKey)
             retriedFinalizedAfterLiveError = false
         }
         prepareActiveSlot(source, waiting = true, loading = false)
@@ -876,7 +1039,7 @@ internal object VoiceMemoPlaybackEngine {
         AudioBubbleCoordinator.activate(source.memoKey)
 
         if (source.isSynthesizing && !source.hasLiveStream && !forceFinalized) {
-            synchronized(lock) { sawSynthesizingKeys.add(source.memoKey) }
+            synchronized(lock) { sawSynthesizingKeys.add(source.stableIdentityKey) }
             prepareActiveSlot(source, waiting = true, loading = false)
             return
         }
@@ -975,8 +1138,8 @@ internal object VoiceMemoPlaybackEngine {
             synchronized(lock) {
                 pendingSeekBeforeReady = clamped
                 pendingSeekMemoKey = source.memoKey
-                suppressedAutoPlayKeys.remove(source.memoKey)
-                sawSynthesizingKeys.add(source.memoKey)
+                suppressedAutoPlayKeys.remove(source.stableIdentityKey)
+                sawSynthesizingKeys.add(source.stableIdentityKey)
             }
             prepareActiveSlot(source, waiting = true, loading = false)
             AudioBubbleCoordinator.activate(source.memoKey)
@@ -1064,6 +1227,7 @@ internal object VoiceMemoPlaybackEngine {
 
     fun onSourceUpdated(context: Context, source: VoiceMemoSource) {
         captureContext(context)
+        val identityKey = source.stableIdentityKey
 
         // If a synthesizing memo with the same entryId finalized into a new memoKey (resolvedPath arrived),
         // rebind state and coordinator smoothly without interrupting playback.
@@ -1079,8 +1243,8 @@ internal object VoiceMemoPlaybackEngine {
                 val old = cur.memoKey
                 currentSource = source
                 if (pendingSeekMemoKey == old) pendingSeekMemoKey = source.memoKey
-                if (sawSynthesizingKeys.remove(old)) sawSynthesizingKeys.add(source.memoKey)
-                if (suppressedAutoPlayKeys.remove(old)) suppressedAutoPlayKeys.add(source.memoKey)
+                if (sawSynthesizingKeys.remove(old)) sawSynthesizingKeys.add(identityKey)
+                if (suppressedAutoPlayKeys.remove(old)) suppressedAutoPlayKeys.add(identityKey)
                 speedByKey[old]?.let { sp -> speedByKey[source.memoKey] = sp }
                 _state.value = _state.value.copy(activeKey = source.memoKey)
                 old
@@ -1095,9 +1259,9 @@ internal object VoiceMemoPlaybackEngine {
 
         if (source.isSynthesizing) {
             val shouldStartLive = synchronized(lock) {
-                sawSynthesizingKeys.add(source.memoKey)
+                sawSynthesizingKeys.add(identityKey)
                 val isCurrent = currentSource?.memoKey == source.memoKey
-                val suppressed = source.memoKey in suppressedAutoPlayKeys
+                val suppressed = identityKey in suppressedAutoPlayKeys
                 source.hasLiveStream && !source.isUser && !suppressed && (!isCurrent || (player == null && !_state.value.isLoading))
             }
             if (shouldStartLive && AudioBubbleCoordinator.claimAutoPlayIfIdle(source.memoKey)) {
@@ -1108,8 +1272,8 @@ internal object VoiceMemoPlaybackEngine {
 
         if (source.isSynthesisFailed) {
             synchronized(lock) {
-                sawSynthesizingKeys.remove(source.memoKey)
-                suppressedAutoPlayKeys.remove(source.memoKey)
+                sawSynthesizingKeys.remove(identityKey)
+                suppressedAutoPlayKeys.remove(identityKey)
                 if (_state.value.activeKey == source.memoKey) {
                     _state.value = _state.value.copy(
                         waitingForSynthesis = false,
@@ -1130,8 +1294,8 @@ internal object VoiceMemoPlaybackEngine {
         }
         if (isCurrentLive) {
             val queuedSeek = synchronized(lock) {
-                sawSynthesizingKeys.remove(source.memoKey)
-                suppressedAutoPlayKeys.remove(source.memoKey)
+                sawSynthesizingKeys.remove(identityKey)
+                suppressedAutoPlayKeys.remove(identityKey)
                 val st = _state.value
                 val p = player
                 val q = pendingSeekBeforeReady
@@ -1168,8 +1332,8 @@ internal object VoiceMemoPlaybackEngine {
 
         val (wasWaiting, wasSynthesizing, wasSuppressed, queuedSeek) = synchronized(lock) {
             val waiting = _state.value.activeKey == source.memoKey && _state.value.waitingForSynthesis
-            val saw = sawSynthesizingKeys.remove(source.memoKey)
-            val sup = suppressedAutoPlayKeys.remove(source.memoKey)
+            val saw = sawSynthesizingKeys.remove(identityKey)
+            val sup = suppressedAutoPlayKeys.remove(identityKey)
             val q = if (waiting) pendingSeekBeforeReady.also { clearPendingSeekBeforeReadyLocked() } else null
             Quad(waiting, saw, sup, q)
         }
@@ -1196,9 +1360,17 @@ internal object VoiceMemoPlaybackEngine {
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
-    fun updatePlaylistSources(context: Context, agentId: String, sources: List<VoiceMemoSource>) {
+    fun updatePlaylistSources(
+        context: Context,
+        agentId: String,
+        sources: List<VoiceMemoSource>,
+        allowAutoPlayNewArrivals: Boolean = false,
+        chatHighWaterSeq: Long = 0L
+    ) {
         captureContext(context)
-        val activeToUpdate: VoiceMemoSource? = synchronized(lock) {
+        val sourcesToNotify = ArrayList<VoiceMemoSource>()
+        var directReadyArrivalToPlay: VoiceMemoSource? = null
+        synchronized(lock) {
             val staleKeys = playlistAgentIds.entries.filter { it.value == agentId }.map { it.key }
             staleKeys.forEach {
                 playlistSources.remove(it)
@@ -1208,8 +1380,97 @@ internal object VoiceMemoPlaybackEngine {
                 playlistSources[src.memoKey] = src
                 playlistAgentIds[src.memoKey] = agentId
             }
+
+            val known = knownPlaylistIdentitiesByAgent.getOrPut(agentId) { HashSet() }
+            val prevTail = lastKnownTailIdentityByAgent[agentId]
+            val prevHighWaterSeq = seededHighWaterSeqByAgent[agentId] ?: 0L
+            val effectiveHighWaterSeq = maxOf(
+                chatHighWaterSeq,
+                sources.maxOfOrNull { it.entrySeq } ?: 0L
+            )
+            val wasSeeded = agentId in seededPlaylistAgents
+            val liveAutoPlayActive = allowAutoPlayNewArrivals && wasSeeded
+
+            if (!wasSeeded) {
+                // Baseline snapshot before/on first settled window: record all existing memos as known,
+                // drop stale saw-synthesizing markers for already-ready memos (never replay history on re-entry),
+                // and track any still-synthesizing assistant memos so off-screen finalization can auto-play.
+                sources.forEach { src ->
+                    val idKey = src.stableIdentityKey
+                    known.add(idKey)
+                    if (src.hasAudioSource) {
+                        sawSynthesizingKeys.remove(idKey)
+                    } else if (!src.isUser && src.isSynthesizing) {
+                        sawSynthesizingKeys.add(idKey)
+                    }
+                }
+                if (sources.isNotEmpty()) {
+                    lastKnownTailIdentityByAgent[agentId] = sources.last().stableIdentityKey
+                }
+                if (effectiveHighWaterSeq > prevHighWaterSeq) {
+                    seededHighWaterSeqByAgent[agentId] = effectiveHighWaterSeq
+                }
+                if (allowAutoPlayNewArrivals) {
+                    seededPlaylistAgents.add(agentId)
+                }
+            } else if (!allowAutoPlayNewArrivals) {
+                // Already seeded, temporarily paused (e.g., loading older history pages):
+                // mark prepended older memos up through prevTail as known WITHOUT deleting active
+                // sawSynthesizingKeys markers, and preserve any newly appended tail items after prevTail
+                // so both synthesizing completions and new tail arrivals auto-play once pagination settles.
+                val tailIdx = if (prevTail != null) {
+                    sources.indexOfLast { it.stableIdentityKey == prevTail }
+                } else {
+                    -1
+                }
+                if (tailIdx >= 0) {
+                    for (i in 0..tailIdx) {
+                        known.add(sources[i].stableIdentityKey)
+                    }
+                }
+            } else {
+                // Only treat newly appended tail items (after prevTail) as live arrivals,
+                // and guard empty-voice-window pagination via prevHighWaterSeq so prepended older
+                // history memos (entrySeq <= prevHighWaterSeq) never auto-play.
+                val startIndex = if (prevTail == null) {
+                    0
+                } else {
+                    val idx = sources.indexOfLast { it.stableIdentityKey == prevTail }
+                    if (idx >= 0) idx + 1 else sources.size
+                }
+                val newTailArrivals = if (startIndex < sources.size) {
+                    sources.subList(startIndex, sources.size).filter { it.stableIdentityKey !in known }
+                } else if (prevTail != null && sources.isNotEmpty() && sources.last().stableIdentityKey !in known) {
+                    listOf(sources.last())
+                } else {
+                    emptyList()
+                }
+                sources.forEach { known.add(it.stableIdentityKey) }
+                if (sources.isNotEmpty()) {
+                    lastKnownTailIdentityByAgent[agentId] = sources.last().stableIdentityKey
+                }
+                if (effectiveHighWaterSeq > prevHighWaterSeq) {
+                    seededHighWaterSeqByAgent[agentId] = effectiveHighWaterSeq
+                }
+                for (arrival in newTailArrivals) {
+                    if (arrival.isUser) continue
+                    val isOlderThanHighWater = prevHighWaterSeq > 0L && arrival.entrySeq in 1L..prevHighWaterSeq
+                    if (isOlderThanHighWater) continue
+                    if (arrival.isSynthesizing) {
+                        sawSynthesizingKeys.add(arrival.stableIdentityKey)
+                        sourcesToNotify.add(arrival)
+                    } else if (arrival.hasAudioSource &&
+                        !arrival.isSynthesisFailed &&
+                        arrival.stableIdentityKey !in suppressedAutoPlayKeys &&
+                        directReadyArrivalToPlay == null
+                    ) {
+                        directReadyArrivalToPlay = arrival
+                    }
+                }
+            }
+
             val cur = currentSource
-            if (cur != null && cur.agentId == agentId) {
+            val activeToUpdate = if (cur != null && cur.agentId == agentId) {
                 sources.firstOrNull {
                     it.memoKey == cur.memoKey ||
                         (!it.entryId.isNullOrBlank() &&
@@ -1219,9 +1480,28 @@ internal object VoiceMemoPlaybackEngine {
             } else {
                 null
             }
+            if (activeToUpdate != null && sourcesToNotify.none { it.stableIdentityKey == activeToUpdate.stableIdentityKey }) {
+                sourcesToNotify.add(0, activeToUpdate)
+            }
+            if (liveAutoPlayActive) {
+                for (src in sources) {
+                    if (!src.isUser &&
+                        src.hasAudioSource &&
+                        !src.isSynthesisFailed &&
+                        src.stableIdentityKey in sawSynthesizingKeys &&
+                        sourcesToNotify.none { it.stableIdentityKey == src.stableIdentityKey }
+                    ) {
+                        sourcesToNotify.add(src)
+                    }
+                }
+            }
         }
-        if (activeToUpdate != null) {
-            onSourceUpdated(context, activeToUpdate)
+        for (src in sourcesToNotify) {
+            onSourceUpdated(context, src)
+        }
+        val readyArrival = directReadyArrivalToPlay
+        if (readyArrival != null && AudioBubbleCoordinator.claimAutoPlayIfIdle(readyArrival.memoKey)) {
+            loadAndPlay(context, readyArrival, forceFinalized = true)
         }
     }
 
@@ -1232,6 +1512,13 @@ internal object VoiceMemoPlaybackEngine {
                 playlistSources.remove(it)
                 playlistAgentIds.remove(it)
             }
+            val agentPrefix = "$agentId:"
+            sawSynthesizingKeys.removeAll { it.startsWith(agentPrefix) }
+            suppressedAutoPlayKeys.removeAll { it.startsWith(agentPrefix) }
+            knownPlaylistIdentitiesByAgent.remove(agentId)
+            lastKnownTailIdentityByAgent.remove(agentId)
+            seededHighWaterSeqByAgent.remove(agentId)
+            seededPlaylistAgents.remove(agentId)
             _state.value.activeAgentId == agentId
         }
         if (shouldStop) {
@@ -1255,6 +1542,10 @@ internal object VoiceMemoPlaybackEngine {
             speedByKey.clear()
             playlistSources.clear()
             playlistAgentIds.clear()
+            knownPlaylistIdentitiesByAgent.clear()
+            lastKnownTailIdentityByAgent.clear()
+            seededHighWaterSeqByAgent.clear()
+            seededPlaylistAgents.clear()
         }
         releasePlayerAndClear(keepLastSpeed = false)
         if (key != null) AudioBubbleCoordinator.pauseActive(key)
@@ -1337,9 +1628,22 @@ internal object VoiceMemoPlaybackEngine {
             speedByKey.clear()
             playlistSources.clear()
             playlistAgentIds.clear()
+            knownPlaylistIdentitiesByAgent.clear()
+            lastKnownTailIdentityByAgent.clear()
+            seededHighWaterSeqByAgent.clear()
+            seededPlaylistAgents.clear()
             appContext = null
             _state.value = VoiceMemoEngineState()
         }
+    }
+
+    internal fun handleTerminalPlayerError(memoKey: String, errorMessage: String?) {
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            isLoading = false,
+            loadError = errorMessage?.takeIf { it.isNotBlank() } ?: "Playback error"
+        )
+        AudioBubbleCoordinator.pauseActive(memoKey)
     }
 
     internal fun currentLoadGenerationForTest(): Long = synchronized(lock) { loadGeneration }
@@ -1702,11 +2006,7 @@ internal object VoiceMemoPlaybackEngine {
                 if (canRetryFinal) {
                     loadAndPlay(context, curSrc, forceFinalized = true)
                 } else {
-                    _state.value = _state.value.copy(
-                        isPlaying = false,
-                        isLoading = false,
-                        loadError = error.message ?: "Playback error"
-                    )
+                    handleTerminalPlayerError(curSrc.memoKey, error.message)
                 }
             }
         }
@@ -1919,6 +2219,10 @@ fun AudioWaveformBubble(
     val activeMemoKey by AudioBubbleCoordinator.activeMemoKey.collectAsState()
     val lastInteractedMemoKey by AudioBubbleCoordinator.lastInteractedMemoKey.collectAsState()
     val latestSource by rememberUpdatedState(currentSource)
+
+    LaunchedEffect(context) {
+        AudioBubbleCoordinator.ensureAutoAdvanceLoaded(context)
+    }
 
     DisposableEffect(memoKey) {
         AudioBubbleCoordinator.register(
@@ -2510,10 +2814,7 @@ fun AudioWaveformBubble(
                 Surface(
                     onClick = {
                         haptics.tick()
-                        val enabledNow = AudioBubbleCoordinator.toggleAutoAdvance()
-                        if (enabledNow && !isPlaying) {
-                            VoiceMemoPlaybackEngine.startOrResume(context, currentSource)
-                        }
+                        AudioBubbleCoordinator.toggleAutoAdvance(context)
                     },
                     shape = RoundedCornerShape(999.dp),
                     color = if (autoAdvanceEnabled) colors.textPrimary else colors.bgSurface2
