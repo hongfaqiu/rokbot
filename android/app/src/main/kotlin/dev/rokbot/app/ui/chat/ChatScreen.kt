@@ -130,6 +130,7 @@ import dev.rokbot.app.data.model.SearchConversationHit
 import dev.rokbot.app.data.model.SessionProjection
 import dev.rokbot.app.data.model.SessionProjectionBackgroundJob
 import dev.rokbot.app.data.model.SessionProjectionSubagent
+import dev.rokbot.app.data.model.SuggestionsResponse
 import dev.rokbot.app.data.model.TranscriptEntry
 import dev.rokbot.app.data.model.VoiceCallNudgeEvent
 import dev.rokbot.app.data.remote.HostEventDecoder
@@ -168,6 +169,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -2172,6 +2174,7 @@ fun ChatScreen(
         }
     }.collectAsState(initial = repository.homeState.value)
     val chatState by repository.chatState.collectAsState()
+    val accountSwitchEpoch by repository.accountSwitchEpoch.collectAsState()
     val colors = RokBotPalette
     val isZh = LocalIsChinese.current
     val isBackSwipePreview = LocalIsBackSwipePreview.current
@@ -2262,17 +2265,30 @@ fun ChatScreen(
     val composerAttachments = remember(agentId) { mutableStateListOf<ComposerAttachmentItem>() }
     val uploadJobs = remember(agentId) { mutableMapOf<String, Job>() }
 
-    // Inline completion state + 64-entry LRU cache + prefix-slicing state
-    var inlineCompletion by remember(agentId) { mutableStateOf("") }
-    var activeCompletionFull by remember(agentId) { mutableStateOf<String?>(null) }
-    var acceptedCompletionFull by remember(agentId) { mutableStateOf<String?>(null) }
-    var dismissedCompletionDraft by remember(agentId) { mutableStateOf<String?>(null) }
-    val completionLru = remember(agentId) {
+    // Inline completion & real-time typing suggestion state (session-isolated & bounded 64-entry LRU caches)
+    var inlineCompletion by remember(agentId, accountSwitchEpoch) { mutableStateOf("") }
+    var activeCompletionFull by remember(agentId, accountSwitchEpoch) { mutableStateOf<String?>(null) }
+    var acceptedCompletionFull by remember(agentId, accountSwitchEpoch) { mutableStateOf<String?>(null) }
+    var dismissedCompletionDraft by remember(agentId, accountSwitchEpoch) { mutableStateOf<String?>(null) }
+    var typingSuggestionsState by remember(agentId, accountSwitchEpoch) { mutableStateOf<SuggestionsResponse?>(null) }
+    var isTypingSuggestionsLoading by remember(agentId, accountSwitchEpoch) { mutableStateOf(false) }
+    var dismissedTypingDraft by remember(agentId, accountSwitchEpoch) { mutableStateOf<String?>(null) }
+    var filledSuggestionDraft by remember(agentId, accountSwitchEpoch) { mutableStateOf<String?>(null) }
+    var isComposerFocused by remember(agentId, accountSwitchEpoch) { mutableStateOf(false) }
+    val completionLru = remember(agentId, accountSwitchEpoch) {
         object : LinkedHashMap<String, String>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 64
         }
     }
-    var completionJob by remember { mutableStateOf<Job?>(null) }
+    val typingSuggestionLru = remember(agentId, accountSwitchEpoch) {
+        object : LinkedHashMap<String, SuggestionsResponse>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SuggestionsResponse>?): Boolean = size > 64
+        }
+    }
+    var completionJob by remember(agentId, accountSwitchEpoch) { mutableStateOf<Job?>(null) }
+    var typingSuggestionJob by remember(agentId, accountSwitchEpoch) { mutableStateOf<Job?>(null) }
+    val completionSeq = remember(agentId, accountSwitchEpoch) { AtomicLong(0L) }
+    val typingSuggestionSeq = remember(agentId, accountSwitchEpoch) { AtomicLong(0L) }
     var draftSaveJob by remember { mutableStateOf<Job?>(null) }
 
     // Recent sent texts (10-minute dedupe window for Smart Replies & Inline Completion)
@@ -2820,6 +2836,10 @@ fun ChatScreen(
             )
             uploadJobs.values.forEach { it.cancel() }
             uploadJobs.clear()
+            completionJob?.cancel()
+            typingSuggestionJob?.cancel()
+            repository.api.cancelInlineCompletion()
+            repository.api.cancelTypingSuggestions()
             AppContextHolder.setViewingAgentId(null)
             repository.closeChat(agentId)
             AudioBubbleCoordinator.clearPlaylist(agentId)
@@ -2833,6 +2853,24 @@ fun ChatScreen(
         if (isBackSwipePreview) return@LaunchedEffect
         repository.deletedAgentEvents.collect { deletedId ->
             if (deletedId == agentId) onBack()
+        }
+    }
+
+    // Clear cached typing completions/suggestions whenever suggestion settings or host/session change
+    LaunchedEffect(agentId, accountSwitchEpoch, homeState.suggestionSettings) {
+        completionLru.clear()
+        typingSuggestionLru.clear()
+        if (!homeState.suggestionSettings.enabled || !homeState.suggestionSettings.completionEnabled) {
+            completionJob?.cancel()
+            repository.api.cancelInlineCompletion()
+            inlineCompletion = ""
+            activeCompletionFull = null
+        }
+        if (!homeState.suggestionSettings.enabled || !homeState.suggestionSettings.aiEnabled) {
+            typingSuggestionJob?.cancel()
+            repository.api.cancelTypingSuggestions()
+            typingSuggestionsState = null
+            isTypingSuggestionsLoading = false
         }
     }
 
@@ -2851,6 +2889,20 @@ fun ChatScreen(
     } else {
         "$lastEntryId|${lastEntry?.content?.length ?: 0}|${lastEntry?.editedAtMs ?: 0L}"
     }
+    // Stable settled visible context snapshot for typing AI suggestions & completion:
+    // completely decoupled from streaming deltas, tool-call entries, and main-turn busy transitions.
+    val stableLastDialogueId = remember(chatState.entries) {
+        resolveStableLastDialogueEntryId(chatState.entries)
+    }
+    val stableTurnKey = remember(chatState.entries, quoteState?.entryId, quoteState?.excerpt) {
+        buildStableTypingTurnKey(chatState.entries, quoteState?.entryId, quoteState?.excerpt)
+    }
+    val latestAgentId by rememberUpdatedState(agentId)
+    val latestEpoch by rememberUpdatedState(accountSwitchEpoch)
+    val latestTurnKey by rememberUpdatedState(stableTurnKey)
+    val latestTextValue by rememberUpdatedState(textValue)
+    val latestEditingState by rememberUpdatedState(editingState)
+    val latestComposerFocused by rememberUpdatedState(isComposerFocused)
     var wasRunningForSuggestions by remember(agentId) { mutableStateOf(suggestionsBusy) }
     var focusSuggestionJob by remember(agentId) { mutableStateOf<Job?>(null) }
     LaunchedEffect(agentId, settledSuggestionKey, quoteState?.entryId, quoteState?.excerpt, suggestionsBusy, isBackSwipePreview) {
@@ -2862,6 +2914,10 @@ fun ChatScreen(
         val settleDelayMs = if (wasRunningForSuggestions) 450L else 120L
         wasRunningForSuggestions = false
         delay(settleDelayMs)
+        // Avoid redundant empty-draft auto-prefetch while user is actively typing and quickPhrases are already loaded
+        if (latestTextValue.text.isNotBlank() && repository.chatState.value.suggestions != null) {
+            return@LaunchedEffect
+        }
         val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
         repository.loadSuggestions(agentId, quotes = quotes, isPrefetch = true)
         var busyRetries = 0
@@ -3364,57 +3420,74 @@ fun ChatScreen(
         scope.launch { jumpToEntry(target.entryId, pulseHighlight = false) }
     }
 
-    // Inline completion text handler with LRU cache + prefix slicing + IME & quality guards
-    fun onComposerTextChanged(next: TextFieldValue) {
-        val textChanged = next.text != textValue.text
-        textValue = next
-        if (!textChanged) {
-            if (!next.selection.collapsed || next.selection.end != next.text.length || next.composition != null) {
-                inlineCompletion = ""
-            }
-            return
+    fun cancelAllTypingAssistRequests(clearUi: Boolean) {
+        completionSeq.incrementAndGet()
+        typingSuggestionSeq.incrementAndGet()
+        completionJob?.cancel()
+        typingSuggestionJob?.cancel()
+        repository.api.cancelInlineCompletion()
+        repository.api.cancelTypingSuggestions()
+        isTypingSuggestionsLoading = false
+        if (clearUi) {
+            inlineCompletion = ""
+            activeCompletionFull = null
+            typingSuggestionsState = null
         }
+    }
 
-        triggerDraftSave()
-        if (dismissedCompletionDraft != null && next.text != dismissedCompletionDraft) {
-            dismissedCompletionDraft = null
-        }
-        if (editingState != null) {
+    fun scheduleInlineCompletionForValue(next: TextFieldValue, skipPrefixSlice: Boolean = false) {
+        if (editingState != null || next.composition != null) {
+            completionSeq.incrementAndGet()
+            completionJob?.cancel()
+            repository.api.cancelInlineCompletion()
             inlineCompletion = ""
             activeCompletionFull = null
             return
         }
-
-        // 1. Typing-along-prediction prefix slicing (0 network calls!)
+        val caretAtEnd = next.selection.collapsed && next.selection.end == next.text.length
+        if (!caretAtEnd) {
+            completionSeq.incrementAndGet()
+            completionJob?.cancel()
+            repository.api.cancelInlineCompletion()
+            inlineCompletion = ""
+            activeCompletionFull = null
+            return
+        }
         val prevFull = activeCompletionFull
-        if (prevFull != null &&
+        if (!skipPrefixSlice &&
+            prevFull != null &&
             next.text.isNotEmpty() &&
             prevFull.startsWith(next.text) &&
-            next.text.length < prevFull.length &&
-            next.composition == null &&
-            next.selection.collapsed &&
-            next.selection.end == next.text.length
+            next.text.length < prevFull.length
         ) {
             inlineCompletion = prevFull.substring(next.text.length)
             return
         }
 
+        completionSeq.incrementAndGet()
+        completionJob?.cancel()
+        repository.api.cancelInlineCompletion()
         inlineCompletion = ""
         activeCompletionFull = null
-        repository.api.cancelInlineCompletion()
-        completionJob?.cancel()
 
         val allowed = isInlineCompletionAllowed(
             value = next,
             completionEnabled = homeState.suggestionSettings.enabled && homeState.suggestionSettings.completionEnabled,
-            hasHistory = chatState.normalizedItems.isNotEmpty(),
+            hasHistory = true,
             recentSentTexts = recentSentTexts
         )
-        if (!allowed || next.text == acceptedCompletionFull || next.text == dismissedCompletionDraft) {
+        if (!allowed ||
+            next.text == acceptedCompletionFull ||
+            next.text == dismissedCompletionDraft ||
+            next.text == filledSuggestionDraft
+        ) {
             return
         }
 
-        val cacheKey = "$agentId:$lastEntryId\u0000${next.text}"
+        val targetAgentId = agentId
+        val targetEpoch = accountSwitchEpoch
+        val targetLastId = stableLastDialogueId
+        val cacheKey = "$targetEpoch|$targetAgentId:$targetLastId\u0000${next.text}"
         val cached = completionLru[cacheKey]
         if (cached != null) {
             if (cached.isNotEmpty()) {
@@ -3424,19 +3497,256 @@ fun ChatScreen(
             return
         }
 
+        val reqSeq = completionSeq.incrementAndGet()
+        val locale = if (Localize.isChinese(context)) "zh" else "en"
         completionJob = scope.launch {
             delay(350L)
-            val locale = if (Localize.isChinese(context)) "zh" else "en"
-            runCatching { repository.api.fetchInlineCompletion(agentId, next.text, locale) }
+            if (!shouldApplyAsyncCompletionResponse(
+                    requestSeq = reqSeq,
+                    currentSeq = completionSeq.get(),
+                    targetAgentId = targetAgentId,
+                    activeAgentId = latestAgentId,
+                    targetEpoch = targetEpoch,
+                    currentEpoch = latestEpoch,
+                    targetDraft = next.text,
+                    currentValue = latestTextValue,
+                    isEditing = latestEditingState != null,
+                    isDictating = false,
+                    responseText = ""
+                )
+            ) {
+                return@launch
+            }
+            runCatching { repository.api.fetchInlineCompletion(targetAgentId, next.text, locale) }
                 .onSuccess { res ->
-                    if (textValue.text != next.text || textValue.composition != null) return@onSuccess
+                    if (!shouldApplyAsyncCompletionResponse(
+                            requestSeq = reqSeq,
+                            currentSeq = completionSeq.get(),
+                            targetAgentId = targetAgentId,
+                            activeAgentId = latestAgentId,
+                            targetEpoch = targetEpoch,
+                            currentEpoch = latestEpoch,
+                            targetDraft = next.text,
+                            currentValue = latestTextValue,
+                            isEditing = latestEditingState != null,
+                            isDictating = false,
+                            responseText = res.text
+                        )
+                    ) {
+                        return@onSuccess
+                    }
                     val safe = if (res.enabled) sanitizeGhostCompletion(next.text, res.completion) else ""
-                    completionLru[cacheKey] = safe
-                    if (safe.isNotEmpty()) {
+                    if (isCompletionCacheable(res) && safe.isNotEmpty()) {
+                        completionLru[cacheKey] = safe
                         inlineCompletion = safe
                         activeCompletionFull = next.text + safe
                     }
                 }
+        }
+    }
+
+    fun scheduleTypingSuggestionsForValue(
+        next: TextFieldValue,
+        forceRefresh: Boolean = false,
+        excludeSuggestions: List<String> = emptyList()
+    ) {
+        val allowed = isTypingSuggestionsAllowed(
+            value = next,
+            enabled = homeState.suggestionSettings.enabled,
+            aiEnabled = homeState.suggestionSettings.aiEnabled,
+            isEditing = editingState != null,
+            isDictating = false,
+            recentSentTexts = recentSentTexts
+        )
+        if (!allowed) {
+            typingSuggestionSeq.incrementAndGet()
+            typingSuggestionJob?.cancel()
+            repository.api.cancelTypingSuggestions()
+            isTypingSuggestionsLoading = false
+            typingSuggestionsState = null
+            return
+        }
+        if (!forceRefresh &&
+            (next.text == acceptedCompletionFull ||
+                next.text == filledSuggestionDraft ||
+                next.text == dismissedTypingDraft)
+        ) {
+            isTypingSuggestionsLoading = false
+            return
+        }
+
+        val targetAgentId = agentId
+        val targetEpoch = accountSwitchEpoch
+        val targetTurnKey = stableTurnKey
+        val targetLastId = stableLastDialogueId
+        val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
+        val locale = if (Localize.isChinese(context)) "zh" else "en"
+        val cacheKey = "$targetEpoch|$targetAgentId|$targetTurnKey|$locale\u0000${next.text}"
+
+        if (!forceRefresh) {
+            val cached = typingSuggestionLru[cacheKey]
+            if (cached != null) {
+                typingSuggestionSeq.incrementAndGet()
+                typingSuggestionJob?.cancel()
+                repository.api.cancelTypingSuggestions()
+                isTypingSuggestionsLoading = false
+                typingSuggestionsState = cached
+                return
+            }
+        }
+
+        val reqSeq = typingSuggestionSeq.incrementAndGet()
+        typingSuggestionJob?.cancel()
+        repository.api.cancelTypingSuggestions()
+        isTypingSuggestionsLoading = true
+        typingSuggestionJob = scope.launch {
+            if (!forceRefresh) {
+                delay(350L)
+            }
+            if (!shouldApplyAsyncTypingSuggestionsResponse(
+                    requestSeq = reqSeq,
+                    currentSeq = typingSuggestionSeq.get(),
+                    targetAgentId = targetAgentId,
+                    activeAgentId = latestAgentId,
+                    targetEpoch = targetEpoch,
+                    currentEpoch = latestEpoch,
+                    targetDraft = next.text,
+                    targetTurnKey = targetTurnKey,
+                    currentTurnKey = latestTurnKey,
+                    currentValue = latestTextValue,
+                    isEditing = latestEditingState != null,
+                    isDictating = false,
+                    responseAgentId = null,
+                    responseDraft = null
+                )
+            ) {
+                if (reqSeq == typingSuggestionSeq.get()) isTypingSuggestionsLoading = false
+                return@launch
+            }
+            runCatching {
+                repository.api.fetchTypingSuggestions(
+                    agentId = targetAgentId,
+                    draft = next.text,
+                    lastEntryId = targetLastId.ifBlank { null },
+                    locale = locale,
+                    quotes = quotes,
+                    refresh = forceRefresh,
+                    excludeSuggestions = excludeSuggestions
+                )
+            }.onSuccess { res ->
+                if (!shouldApplyAsyncTypingSuggestionsResponse(
+                        requestSeq = reqSeq,
+                        currentSeq = typingSuggestionSeq.get(),
+                        targetAgentId = targetAgentId,
+                        activeAgentId = latestAgentId,
+                        targetEpoch = targetEpoch,
+                        currentEpoch = latestEpoch,
+                        targetDraft = next.text,
+                        targetTurnKey = targetTurnKey,
+                        currentTurnKey = latestTurnKey,
+                        currentValue = latestTextValue,
+                        isEditing = latestEditingState != null,
+                        isDictating = false,
+                        responseAgentId = res.agentId,
+                        responseDraft = res.draft
+                    )
+                ) {
+                    return@onSuccess
+                }
+                isTypingSuggestionsLoading = false
+                if (isTypingSuggestionsCacheable(res)) {
+                    typingSuggestionLru[cacheKey] = res
+                }
+                typingSuggestionsState = res
+            }.onFailure {
+                if (reqSeq == typingSuggestionSeq.get() &&
+                    targetAgentId == latestAgentId &&
+                    targetEpoch == latestEpoch
+                ) {
+                    isTypingSuggestionsLoading = false
+                    typingSuggestionsState = null
+                }
+            }
+        }
+    }
+
+    // Inline completion + real-time typing AI suggestions handler with IME composition-end, caret, debounce & stale guards
+    fun onComposerTextChanged(next: TextFieldValue) {
+        val prev = textValue
+        val transition = evaluateTypingAssistTransition(prev, next)
+        textValue = next
+
+        if (transition.isComposingNow) {
+            if (transition.textChanged) triggerDraftSave()
+            cancelAllTypingAssistRequests(clearUi = true)
+            inlineCompletion = ""
+            activeCompletionFull = null
+            return
+        }
+        if (!transition.shouldEvaluateTyping) {
+            return
+        }
+
+        if (transition.textChanged) {
+            triggerDraftSave()
+            if (dismissedCompletionDraft != null && next.text != dismissedCompletionDraft) {
+                dismissedCompletionDraft = null
+            }
+            if (acceptedCompletionFull != null && next.text != acceptedCompletionFull) {
+                acceptedCompletionFull = null
+            }
+            if (dismissedTypingDraft != null && next.text != dismissedTypingDraft) {
+                dismissedTypingDraft = null
+            }
+            if (filledSuggestionDraft != null && next.text != filledSuggestionDraft) {
+                filledSuggestionDraft = null
+            }
+        }
+
+        if (editingState != null) {
+            cancelAllTypingAssistRequests(clearUi = true)
+            return
+        }
+
+        val caretAtEnd = next.selection.collapsed && next.selection.end == next.text.length
+        if (transition.textChanged || transition.compositionJustEnded || !caretAtEnd || inlineCompletion.isEmpty()) {
+            scheduleInlineCompletionForValue(next, skipPrefixSlice = transition.compositionJustEnded)
+        }
+        if (transition.textChanged || transition.compositionJustEnded || !next.selection.collapsed || typingSuggestionsState == null) {
+            scheduleTypingSuggestionsForValue(next)
+        }
+    }
+
+    // Refresh typing suggestions only when the stable visible dialogue snapshot or quote changes (never on streaming/tool chatter)
+    LaunchedEffect(agentId, accountSwitchEpoch, stableTurnKey, isBackSwipePreview) {
+        if (isBackSwipePreview) return@LaunchedEffect
+        val cur = latestTextValue
+        if (latestComposerFocused && cur.text.isNotBlank() && cur.composition == null) {
+            scheduleInlineCompletionForValue(cur, skipPrefixSlice = true)
+            scheduleTypingSuggestionsForValue(cur)
+        }
+    }
+
+    // Upgrade only saturated/error fallback drafts once a main turn settles (skip if AI candidates already loaded)
+    var prevSuggestionsBusy by remember(agentId, accountSwitchEpoch) { mutableStateOf(suggestionsBusy) }
+    LaunchedEffect(agentId, accountSwitchEpoch, suggestionsBusy, isBackSwipePreview) {
+        val wasBusy = prevSuggestionsBusy
+        prevSuggestionsBusy = suggestionsBusy
+        if (isBackSwipePreview || !wasBusy || suggestionsBusy) return@LaunchedEffect
+        val cur = latestTextValue
+        if (latestComposerFocused &&
+            cur.text.isNotBlank() &&
+            cur.composition == null &&
+            shouldRefreshTypingOnSettle(typingSuggestionsState, inlineCompletion.isEmpty())
+        ) {
+            if (inlineCompletion.isEmpty()) {
+                scheduleInlineCompletionForValue(cur, skipPrefixSlice = true)
+            }
+            if (typingSuggestionsState == null ||
+                typingSuggestionsState?.source in setOf("busy", "saturated", "model-error", "model-unavailable")
+            ) {
+                scheduleTypingSuggestionsForValue(cur)
+            }
         }
     }
 
@@ -4749,9 +5059,11 @@ fun ChatScreen(
                                                 }
                                             },
                                             suggestions = chatState.suggestions,
+                                            typingSuggestions = typingSuggestionsState,
                                             suggestionSettings = homeState.suggestionSettings,
                                             recentSentTexts = recentSentTexts,
                                             isSuggestionsLoading = chatState.isSuggestionsLoading,
+                                            isTypingSuggestionsLoading = isTypingSuggestionsLoading,
                                             suggestionsDismissed = chatState.suggestionsDismissed,
                                             onDismissSuggestions = {
                                                 val shown = buildList {
@@ -4766,8 +5078,7 @@ fun ChatScreen(
                                                 }
                                             },
                                             onTapSuggestionSend = { chip, isPhrase, shown ->
-                                                inlineCompletion = ""
-                                                activeCompletionFull = null
+                                                cancelAllTypingAssistRequests(clearUi = true)
                                                 val q = quoteState
                                                 quoteState = null
                                                 if (!isPhrase) {
@@ -4776,8 +5087,10 @@ fun ChatScreen(
                                                 sendTextAndAttachments(chip, emptyList(), q?.entryId)
                                             },
                                             onTapSuggestionFill = { chip, isPhrase, shown ->
+                                                cancelAllTypingAssistRequests(clearUi = false)
                                                 inlineCompletion = ""
                                                 activeCompletionFull = null
+                                                filledSuggestionDraft = chip
                                                 textValue = TextFieldValue(chip, TextRange(chip.length))
                                                 triggerDraftSave()
                                                 focusComposerIme()
@@ -4798,36 +5111,65 @@ fun ChatScreen(
                                                     )
                                                 }
                                             },
+                                            onRefreshTypingSuggestions = { exclude ->
+                                                scheduleTypingSuggestionsForValue(
+                                                    next = textValue,
+                                                    forceRefresh = true,
+                                                    excludeSuggestions = exclude
+                                                )
+                                            },
                                             onDismissSingleSuggestion = { chip, shown ->
                                                 scope.launch { repository.api.postSuggestionFeedback(agentId, "dismiss", chip, shown) }
                                             },
                                             onLongPressSuggestionInsert = { chip ->
+                                                cancelAllTypingAssistRequests(clearUi = false)
+                                                inlineCompletion = ""
+                                                activeCompletionFull = null
+                                                filledSuggestionDraft = chip
                                                 textValue = TextFieldValue(chip, TextRange(chip.length))
                                                 triggerDraftSave()
                                                 focusComposerIme()
                                             },
                                             onTapLocalMatchFill = { chip ->
+                                                cancelAllTypingAssistRequests(clearUi = false)
                                                 inlineCompletion = ""
                                                 activeCompletionFull = null
+                                                filledSuggestionDraft = chip
                                                 textValue = TextFieldValue(chip, TextRange(chip.length))
                                                 triggerDraftSave()
+                                                focusComposerIme()
                                             },
                                             inlineCompletion = inlineCompletion,
                                             onAcceptInlineCompletion = {
                                                 if (inlineCompletion.isNotBlank()) {
                                                     val combined = textValue.text + inlineCompletion
                                                     acceptedCompletionFull = combined
+                                                    cancelAllTypingAssistRequests(clearUi = false)
                                                     inlineCompletion = ""
                                                     activeCompletionFull = null
                                                     textValue = TextFieldValue(combined, TextRange(combined.length))
                                                     triggerDraftSave()
+                                                    focusComposerIme()
                                                 }
                                             },
                                             onDismissInlineCompletion = {
                                                 dismissedCompletionDraft = textValue.text
+                                                completionSeq.incrementAndGet()
+                                                completionJob?.cancel()
+                                                repository.api.cancelInlineCompletion()
                                                 inlineCompletion = ""
                                                 activeCompletionFull = null
-                                                repository.api.cancelInlineCompletion()
+                                            },
+                                            onComposerFocusChanged = { focused ->
+                                                isComposerFocused = focused
+                                                if (!focused) {
+                                                    cancelAllTypingAssistRequests(clearUi = false)
+                                                    inlineCompletion = ""
+                                                    activeCompletionFull = null
+                                                } else if (textValue.text.isNotBlank() && textValue.composition == null) {
+                                                    scheduleInlineCompletionForValue(textValue, skipPrefixSlice = true)
+                                                    scheduleTypingSuggestionsForValue(textValue)
+                                                }
                                             },
                                             onComposerFocused = {
                                                 scope.launch { repository.refreshSuggestionSettingsIfStale() }
@@ -4862,8 +5204,7 @@ fun ChatScreen(
                                                 val sentAtts = currentDraftAttachments()
                                                 textValue = TextFieldValue("")
                                                 quoteState = null
-                                                inlineCompletion = ""
-                                                activeCompletionFull = null
+                                                cancelAllTypingAssistRequests(clearUi = true)
                                                 composerAttachments.clear()
                                                 uploadJobs.values.forEach { it.cancel() }
                                                 uploadJobs.clear()
@@ -4873,8 +5214,7 @@ fun ChatScreen(
                                                 val q = quoteState
                                                 textValue = TextFieldValue("")
                                                 quoteState = null
-                                                inlineCompletion = ""
-                                                activeCompletionFull = null
+                                                cancelAllTypingAssistRequests(clearUi = true)
                                                 sendTextAndAttachments(directText, emptyList(), q?.entryId)
                                             },
                                             onStopRun = {

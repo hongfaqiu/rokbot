@@ -3841,8 +3841,10 @@ class ChatRepository(
                     }
                     scheduleHomeSnapshotSave()
                 }
-                if (activeAgentId == agentId) {
-                    loadSuggestions(agentId)
+                val agentIsRunning = agent?.isRunning == true || agent?.isComposingMessage == true
+                val sugSettings = _homeState.value.suggestionSettings
+                if (activeAgentId == agentId && !agentIsRunning && sugSettings.enabled && sugSettings.aiEnabled) {
+                    loadSuggestions(agentId, isPrefetch = true)
                 }
             }
         } catch (e: Throwable) {
@@ -5028,8 +5030,10 @@ class ChatRepository(
         val next = current.copy(
             enabled = res.enabled,
             aiEnabled = res.aiEnabled,
+            completionEnabled = res.completionEnabled ?: current.completionEnabled,
             learningEnabled = res.learningEnabled,
             localCompletionEnabled = res.localCompletionEnabled,
+            displayStyle = if (res.displayStyle == "popover" || res.displayStyle == "strip") res.displayStyle else current.displayStyle,
             quickPhrases = if (preservePhrases) current.quickPhrases else res.quickPhrases
         )
         if (next != current) {
@@ -5342,6 +5346,14 @@ class ChatRepository(
         excludeSuggestions: List<String> = emptyList()
     ) {
         if (agentId.isBlank() || !Storage.isPaired(context)) return
+        if (isPrefetch && !force && !refresh) {
+            val ag = _homeState.value.agents.find { it.id == agentId }
+            val agBusy = ag?.isRunning == true || ag?.isComposingMessage == true
+            val settings = _homeState.value.suggestionSettings
+            if (agBusy || (suggestionSettingsSyncedAtMs > 0L && (!settings.enabled || !settings.aiEnabled))) {
+                return
+            }
+        }
         val lastEntry = if (_chatState.value.agentId == agentId) {
             _chatState.value.entries.lastOrNull()
         } else {
