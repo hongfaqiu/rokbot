@@ -227,6 +227,7 @@ struct BotDetailView: View {
     @State private var vncPayload: VNCLaunchPayload? = nil
     @State private var isOpeningComputer = false
     @State private var titleRevealAlpha: Double = 0
+    @State private var quickActions: [BotDetailQuickActionId]
 
     init(
         agentId: String,
@@ -241,6 +242,21 @@ struct BotDetailView: View {
         self.onDeleted = onDeleted
         self.onOpenAgent = onOpenAgent
         _vm = State(initialValue: BotDetailViewModel(agentId: agentId, session: session))
+        let initialIsGroup = session.home.agent(for: agentId)?.isGroup ?? false
+        _quickActions = State(initialValue: BotDetailQuickActionStore.resolve(agentId: agentId, isGroup: initialIsGroup))
+    }
+
+    private func recordQuickAction(_ action: BotDetailQuickActionId, fromTopPill: Bool) {
+        let updated = BotDetailQuickActionStore.recordAndResolve(
+            agentId: agentId,
+            isGroup: currentAgent.isGroup,
+            action: action
+        )
+        if !fromTopPill || !action.isInPlaceToggle {
+            withAnimation(.snappy(duration: 0.22)) {
+                quickActions = updated
+            }
+        }
     }
 
     private var currentAgent: AgentSummary {
@@ -317,66 +333,24 @@ struct BotDetailView: View {
                         .buttonStyle(.plain)
                         .padding(.top, 2)
 
-                        // Hero Quick-Action Pills: Voice, Search, Mute, Pin, Computer
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                if !agent.isGroup {
-                                    heroQuickPill(
-                                        icon: "phone.fill",
-                                        label: L10n.t("语音通话", "Voice"),
-                                        isActive: false,
-                                        palette: p
-                                    ) {
-                                        RokBotHaptics.lightClick()
-                                        session.startVoiceCall(agentId: agentId)
+                        // Hero Quick-Action Pills: dynamically ordered by frecency (per-bot + global)
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(quickActions) { action in
+                                        quickActionPillView(for: action, agent: agent, isPinned: isPinned, palette: p)
+                                            .id(action)
                                     }
                                 }
-
-                                heroQuickPill(
-                                    icon: "magnifyingglass",
-                                    label: L10n.t("搜索", "Search"),
-                                    isActive: false,
-                                    palette: p
-                                ) {
-                                    RokBotHaptics.lightClick()
-                                    session.pendingChatSearchAgentId = agentId
-                                    onBack()
-                                }
-
-                                heroQuickPill(
-                                    icon: agent.notifyOnUpdatesEnabled ? "bell.fill" : "bell.slash.fill",
-                                    label: agent.notifyOnUpdatesEnabled ? L10n.t("静音", "Mute") : L10n.t("已静音", "Muted"),
-                                    isActive: !agent.notifyOnUpdatesEnabled,
-                                    palette: p
-                                ) {
-                                    RokBotHaptics.tick()
-                                    Task { try? await vm.toggleNotifications() }
-                                }
-
-                                heroQuickPill(
-                                    icon: isPinned ? "pin.fill" : "pin",
-                                    label: isPinned ? L10n.t("已置顶", "Pinned") : L10n.t("置顶", "Pin"),
-                                    isActive: isPinned,
-                                    palette: p
-                                ) {
-                                    RokBotHaptics.tick()
-                                    Task { try? await session.home.togglePin(agentId) }
-                                }
-
-                                if !agent.isGroup {
-                                    heroQuickPill(
-                                        icon: "desktopcomputer",
-                                        label: L10n.t("电脑", "Computer"),
-                                        isActive: vm.computerStatus.state.lowercased() == "running",
-                                        isBusy: vm.isEnsuringComputer || isOpeningComputer,
-                                        palette: p
-                                    ) {
-                                        guard !vm.isEnsuringComputer, !isOpeningComputer else { return }
-                                        Task { await openComputer() }
+                                .padding(.horizontal, 8)
+                            }
+                            .onChange(of: quickActions) { _, newOrder in
+                                if let first = newOrder.first {
+                                    withAnimation(.snappy(duration: 0.22)) {
+                                        proxy.scrollTo(first, anchor: .leading)
                                     }
                                 }
                             }
-                            .padding(.horizontal, 8)
                         }
                         .padding(.top, 6)
                     }
@@ -394,6 +368,7 @@ struct BotDetailView: View {
                                 subtitle: memberNames.isEmpty ? L10n.t("点击管理成员", "Tap to manage members") : memberNames,
                                 palette: p
                             ) {
+                                recordQuickAction(.members, fromTopPill: false)
                                 showMembersSheet = true
                             }
                         }
@@ -422,6 +397,7 @@ struct BotDetailView: View {
                                 subtitle: modelSubtitle,
                                 palette: p
                             ) {
+                                recordQuickAction(.model, fromTopPill: false)
                                 showModelSheet = true
                             }
                             RokBotDivider()
@@ -431,6 +407,7 @@ struct BotDetailView: View {
                                 subtitle: L10n.t("查看 Token 用量与请求统计", "View token usage & requests"),
                                 palette: p
                             ) {
+                                recordQuickAction(.usage, fromTopPill: false)
                                 showUsageSheet = true
                             }
                             RokBotDivider()
@@ -457,6 +434,7 @@ struct BotDetailView: View {
                                 subtitle: ctxSubtitle,
                                 palette: p
                             ) {
+                                recordQuickAction(.context, fromTopPill: false)
                                 showContextSheet = true
                             }
                             if hasCtx {
@@ -491,6 +469,7 @@ struct BotDetailView: View {
                             subtitle: taskSubtitle,
                             palette: p
                         ) {
+                            recordQuickAction(.tasks, fromTopPill: false)
                             showTaskProgressSheet = true
                         }
 
@@ -501,6 +480,7 @@ struct BotDetailView: View {
                                 subtitle: L10n.t("配置主动关怀、频率与人设", "Configure proactive check-ins & persona"),
                                 palette: p
                             ) {
+                                recordQuickAction(.proactive, fromTopPill: false)
                                 showProactiveSheet = true
                             }
                         }
@@ -514,6 +494,7 @@ struct BotDetailView: View {
                             trailing: vm.libraryFiles.isEmpty ? nil : "\(vm.libraryFiles.count)",
                             palette: p
                         ) {
+                            recordQuickAction(.library, fromTopPill: false)
                             showLibrarySheet = true
                         }
                         if !agent.isGroup {
@@ -528,6 +509,7 @@ struct BotDetailView: View {
                                     palette: p
                                 ) {
                                     guard !vm.isEnsuringComputer, !isOpeningComputer else { return }
+                                    recordQuickAction(.computer, fromTopPill: false)
                                     Task { await openComputer() }
                                 }
                                 if vm.isEnsuringComputer || isOpeningComputer {
@@ -546,6 +528,7 @@ struct BotDetailView: View {
                             trailing: vm.automations.isEmpty ? nil : "\(vm.automations.count)",
                             palette: p
                         ) {
+                            recordQuickAction(.routines, fromTopPill: false)
                             showRoutinesSheet = true
                         }
                     }
@@ -566,6 +549,7 @@ struct BotDetailView: View {
                                 : agent.description,
                             palette: p
                         ) {
+                            recordQuickAction(.instructions, fromTopPill: false)
                             showInstructionsSheet = true
                         }
                         if !agent.isGroup {
@@ -576,6 +560,7 @@ struct BotDetailView: View {
                                 trailing: vm.memoryDocument.items.isEmpty ? nil : "\(vm.memoryDocument.items.count)",
                                 palette: p
                             ) {
+                                recordQuickAction(.memory, fromTopPill: false)
                                 showMemorySheet = true
                             }
                             RokBotDivider()
@@ -585,6 +570,7 @@ struct BotDetailView: View {
                                 trailing: vm.skills.isEmpty ? nil : "\(vm.skills.count)",
                                 palette: p
                             ) {
+                                recordQuickAction(.skills, fromTopPill: false)
                                 showSkillsSheet = true
                             }
                             RokBotDivider()
@@ -594,6 +580,7 @@ struct BotDetailView: View {
                                 trailing: vm.toolPermissions.defaultLevel.label,
                                 palette: p
                             ) {
+                                recordQuickAction(.tools, fromTopPill: false)
                                 showToolPermissionsSheet = true
                             }
                             RokBotDivider()
@@ -603,6 +590,7 @@ struct BotDetailView: View {
                                 trailing: nil,
                                 palette: p
                             ) {
+                                recordQuickAction(.vault, fromTopPill: false)
                                 showVaultSheet = true
                             }
                             RokBotDivider()
@@ -613,6 +601,7 @@ struct BotDetailView: View {
                                 palette: p
                             ) {
                                 RokBotHaptics.tick()
+                                recordQuickAction(.appearance, fromTopPill: false)
                                 avatarEditorTab = .bot
                             }
                         }
@@ -624,6 +613,7 @@ struct BotDetailView: View {
                             Button {
                                 guard !isCompacting else { return }
                                 RokBotHaptics.tick()
+                                recordQuickAction(.compact, fromTopPill: false)
                                 showCompactConfirm = true
                             } label: {
                                 HStack(spacing: 12) {
@@ -672,7 +662,10 @@ struct BotDetailView: View {
                             Spacer()
                             Toggle("", isOn: Binding(
                                 get: { agent.notifyOnUpdatesEnabled },
-                                set: { _ in Task { try? await vm.toggleNotifications() } }
+                                set: { _ in
+                                    recordQuickAction(.mute, fromTopPill: false)
+                                    Task { try? await vm.toggleNotifications() }
+                                }
                             ))
                             .labelsHidden()
                             .toggleStyle(RokBotMonochromeToggleStyle())
@@ -778,6 +771,12 @@ struct BotDetailView: View {
         .background(p.bgSidebar.ignoresSafeArea())
         .navigationBarBackButtonHidden(true)
         .enableInteractivePopGesture()
+        .onAppear {
+            quickActions = BotDetailQuickActionStore.resolve(agentId: agentId, isGroup: currentAgent.isGroup)
+        }
+        .onChange(of: agent.isGroup) { _, newIsGroup in
+            quickActions = BotDetailQuickActionStore.resolve(agentId: agentId, isGroup: newIsGroup)
+        }
         .task {
             await vm.load()
             await session.refreshPluginRuntime(agentId: agentId)
@@ -910,6 +909,241 @@ struct BotDetailView: View {
                     }
                 }
             )
+        }
+    }
+
+    @ViewBuilder
+    private func quickActionPillView(
+        for action: BotDetailQuickActionId,
+        agent: AgentSummary,
+        isPinned: Bool,
+        palette p: RokBotPalette
+    ) -> some View {
+        switch action {
+        case .voice:
+            heroQuickPill(
+                icon: "phone.fill",
+                label: L10n.t("通话", "Voice"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.voice, fromTopPill: true)
+                session.startVoiceCall(agentId: agentId)
+            }
+        case .search:
+            heroQuickPill(
+                icon: "magnifyingglass",
+                label: L10n.t("搜索", "Search"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.search, fromTopPill: true)
+                session.pendingChatSearchAgentId = agentId
+                onBack()
+            }
+        case .mute:
+            heroQuickPill(
+                icon: agent.notifyOnUpdatesEnabled ? "bell.fill" : "bell.slash.fill",
+                label: agent.notifyOnUpdatesEnabled ? L10n.t("静音", "Mute") : L10n.t("已静音", "Muted"),
+                isActive: !agent.notifyOnUpdatesEnabled,
+                palette: p
+            ) {
+                RokBotHaptics.tick()
+                recordQuickAction(.mute, fromTopPill: true)
+                Task { try? await vm.toggleNotifications() }
+            }
+        case .pin:
+            heroQuickPill(
+                icon: isPinned ? "pin.fill" : "pin",
+                label: isPinned ? L10n.t("已置顶", "Pinned") : L10n.t("置顶", "Pin"),
+                isActive: isPinned,
+                palette: p
+            ) {
+                RokBotHaptics.tick()
+                recordQuickAction(.pin, fromTopPill: true)
+                Task { try? await session.home.togglePin(agentId) }
+            }
+        case .computer:
+            heroQuickPill(
+                icon: "desktopcomputer",
+                label: L10n.t("电脑", "Computer"),
+                isActive: vm.computerStatus.state.lowercased() == "running",
+                isBusy: vm.isEnsuringComputer || isOpeningComputer,
+                palette: p
+            ) {
+                guard !vm.isEnsuringComputer, !isOpeningComputer else { return }
+                recordQuickAction(.computer, fromTopPill: true)
+                Task { await openComputer() }
+            }
+        case .model:
+            heroQuickPill(
+                icon: "cpu",
+                label: L10n.t("模型", "Model"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.model, fromTopPill: true)
+                showModelSheet = true
+            }
+        case .usage:
+            heroQuickPill(
+                icon: "chart.bar",
+                label: L10n.t("用量", "Usage"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.usage, fromTopPill: true)
+                showUsageSheet = true
+            }
+        case .context:
+            heroQuickPill(
+                icon: "chart.pie",
+                label: L10n.t("上下文", "Context"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.context, fromTopPill: true)
+                showContextSheet = true
+            }
+        case .tasks:
+            heroQuickPill(
+                icon: "checklist",
+                label: L10n.t("任务进度", "Tasks"),
+                isActive: agent.activeProgress != nil,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.tasks, fromTopPill: true)
+                showTaskProgressSheet = true
+            }
+        case .proactive:
+            heroQuickPill(
+                icon: "bolt.fill",
+                label: L10n.t("主动互动", "Proactive"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.proactive, fromTopPill: true)
+                showProactiveSheet = true
+            }
+        case .library:
+            heroQuickPill(
+                icon: "folder",
+                label: L10n.t("资料库", "Library"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.library, fromTopPill: true)
+                showLibrarySheet = true
+            }
+        case .routines:
+            heroQuickPill(
+                icon: "clock",
+                label: L10n.t("例行任务", "Routines"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.routines, fromTopPill: true)
+                showRoutinesSheet = true
+            }
+        case .instructions:
+            heroQuickPill(
+                icon: "doc.text",
+                label: L10n.t("指令", "Instructions"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.instructions, fromTopPill: true)
+                showInstructionsSheet = true
+            }
+        case .memory:
+            heroQuickPill(
+                icon: "brain.head.profile",
+                label: L10n.t("记忆", "Memory"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.memory, fromTopPill: true)
+                showMemorySheet = true
+            }
+        case .skills:
+            heroQuickPill(
+                icon: "wand.and.stars",
+                label: L10n.t("技能", "Skills"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.skills, fromTopPill: true)
+                showSkillsSheet = true
+            }
+        case .tools:
+            heroQuickPill(
+                icon: "lock.shield",
+                label: L10n.t("工具权限", "Tools"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.tools, fromTopPill: true)
+                showToolPermissionsSheet = true
+            }
+        case .vault:
+            heroQuickPill(
+                icon: "key.fill",
+                label: L10n.t("密钥", "Vault"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.vault, fromTopPill: true)
+                showVaultSheet = true
+            }
+        case .appearance:
+            heroQuickPill(
+                icon: "paintpalette",
+                label: L10n.t("外观", "Style"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.tick()
+                recordQuickAction(.appearance, fromTopPill: true)
+                avatarEditorTab = .bot
+            }
+        case .compact:
+            heroQuickPill(
+                icon: "arrow.down.right.and.arrow.up.left",
+                label: L10n.t("压缩", "Compact"),
+                isActive: false,
+                isBusy: isCompacting,
+                palette: p
+            ) {
+                guard !isCompacting else { return }
+                RokBotHaptics.tick()
+                recordQuickAction(.compact, fromTopPill: true)
+                showCompactConfirm = true
+            }
+        case .members:
+            heroQuickPill(
+                icon: "person.2",
+                label: L10n.t("群成员", "Members"),
+                isActive: false,
+                palette: p
+            ) {
+                RokBotHaptics.lightClick()
+                recordQuickAction(.members, fromTopPill: true)
+                showMembersSheet = true
+            }
         }
     }
 

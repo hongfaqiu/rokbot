@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Bell,
+  BellOff,
   Brain,
   Camera,
   Check,
@@ -14,16 +15,21 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Layers,
   LineChart,
   Loader2,
+  Minimize2,
   Monitor,
   Pencil,
   Phone,
+  Pin,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   Upload,
+  Users,
   Wand2,
   Wrench,
   X,
@@ -65,6 +71,12 @@ import {
   setBotDetailCache,
   setDetailScrollTop,
 } from '@/lib/bot-detail-cache';
+import {
+  isInPlaceToggleQuickAction,
+  recordStoredBotDetailQuickAction,
+  resolveStoredBotDetailQuickActions,
+  type BotDetailQuickActionId,
+} from '@/lib/bot-detail-quick-actions';
 import {
   ContextWindowVisualizer,
   TokenCompositionBar,
@@ -252,22 +264,57 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
   const loadAgents = useRosterStore((s) => s.loadAgents);
   const upsertAgent = useRosterStore((s) => s.upsertAgent);
   const deleteAgents = useRosterStore((s) => s.deleteAgents);
+  const togglePin = useRosterStore((s) => s.togglePin);
+  const pinnedAgentIds = useSessionStore((s) => s.hostSettings.pinnedAgentIds);
 
   const tab = useUiStore((s) => s.rightPanelTab);
   const setTab = useUiStore((s) => s.setRightPanelTab);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const setMobileView = useUiStore((s) => s.setMobileView);
   const setVoiceCallAgentId = useUiStore((s) => s.setVoiceCallAgentId);
+  const setSearchOpen = useUiStore((s) => s.setSearchOpen);
   const setNewGroupOpen = useUiStore((s) => s.setNewGroupOpen);
   const openFullUsage = useUiStore((s) => s.openFullUsage);
   const pushToast = useUiStore((s) => s.pushToast);
 
   const agentId = agent?.id ?? null;
   const isGroup = Boolean(agent?.isGroup);
+  const isPinned = agentId ? (pinnedAgentIds?.includes(agentId) ?? false) : false;
   const chatEntriesCount = useChatStore((s) =>
     agentId ? (s.entriesByAgent[agentId]?.length ?? 0) : 0,
   );
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const quickRowRef = useRef<HTMLDivElement | null>(null);
+  const quickRowInitRef = useRef(false);
+  const [quickActions, setQuickActions] = useState<BotDetailQuickActionId[]>(() =>
+    resolveStoredBotDetailQuickActions(agentId ?? '', isGroup),
+  );
+
+  useEffect(() => {
+    quickRowInitRef.current = false;
+    setQuickActions(resolveStoredBotDetailQuickActions(agentId ?? '', isGroup));
+  }, [agentId, isGroup]);
+
+  useEffect(() => {
+    if (!quickRowInitRef.current) {
+      quickRowInitRef.current = true;
+      return;
+    }
+    if (quickRowRef.current) {
+      quickRowRef.current.scrollLeft = 0;
+    }
+  }, [quickActions]);
+
+  const recordQuickAction = useCallback(
+    (action: BotDetailQuickActionId, fromTopPill: boolean) => {
+      if (!agentId) return;
+      const updated = recordStoredBotDetailQuickAction(agentId, isGroup, action);
+      if (!fromTopPill || !isInPlaceToggleQuickAction(action)) {
+        setQuickActions(updated);
+      }
+    },
+    [agentId, isGroup],
+  );
 
   const [localSubView, setLocalSubView] = useState<'model' | 'usage' | 'context' | 'persona' | null>(null);
   const normalizedTab: RightPanelTab =
@@ -1362,6 +1409,238 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                 <Pencil className="w-3 h-3" />
                 <span>{bi('编辑', 'Edit', lang)}</span>
               </button>
+
+              {/* Dynamic frequently-used quick-action pills */}
+              <div
+                ref={quickRowRef}
+                data-testid="detail-quick-actions"
+                className="mt-3 w-full flex items-center gap-1.5 overflow-x-auto rok-no-scrollbar pb-0.5 justify-start sm:justify-center"
+              >
+                {quickActions.map((action) => {
+                  const isMuted = !agent.notifyOnUpdatesEnabled;
+                  const meta: {
+                    label: string;
+                    icon: React.ReactNode;
+                    active?: boolean;
+                    disabled?: boolean;
+                    onClick: () => void;
+                  } = (() => {
+                    switch (action) {
+                      case 'voice':
+                        return {
+                          label: bi('通话', 'Voice', lang),
+                          icon: <Phone className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('voice', true);
+                            setVoiceCallAgentId(agent.id);
+                          },
+                        };
+                      case 'search':
+                        return {
+                          label: bi('搜索', 'Search', lang),
+                          icon: <Search className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('search', true);
+                            setSearchOpen(true);
+                            if (isCompact) setMobileView('chat');
+                          },
+                        };
+                      case 'mute':
+                        return {
+                          label: isMuted ? bi('已静音', 'Muted', lang) : bi('静音', 'Mute', lang),
+                          icon: isMuted
+                            ? <BellOff className="w-3.5 h-3.5 shrink-0" />
+                            : <Bell className="w-3.5 h-3.5 shrink-0" />,
+                          active: isMuted,
+                          onClick: () => {
+                            const nextEnabled = !agent.notifyOnUpdatesEnabled;
+                            recordQuickAction('mute', true);
+                            void api
+                              .setAgentNotifyOnUpdates(agent.id, nextEnabled)
+                              .then(() => {
+                                void loadAgents();
+                                pushToast(
+                                  nextEnabled
+                                    ? bi('已开启此 Bot 通知', 'Notifications unmuted', lang)
+                                    : bi('已静音此 Bot 通知', 'Notifications muted', lang),
+                                  'success',
+                                );
+                              })
+                              .catch((err) =>
+                                pushToast(
+                                  err instanceof Error ? err.message : bi('更新通知失败', 'Update failed', lang),
+                                  'danger',
+                                ),
+                              );
+                          },
+                        };
+                      case 'pin':
+                        return {
+                          label: isPinned ? bi('已置顶', 'Pinned', lang) : bi('置顶', 'Pin', lang),
+                          icon: <Pin className="w-3.5 h-3.5 shrink-0" />,
+                          active: isPinned,
+                          onClick: () => {
+                            const willPin = !isPinned;
+                            recordQuickAction('pin', true);
+                            void togglePin(agent.id)
+                              .then(() => {
+                                pushToast(
+                                  willPin
+                                    ? bi('已置顶', 'Pinned', lang)
+                                    : bi('已取消置顶', 'Unpinned', lang),
+                                  'success',
+                                );
+                              })
+                              .catch((err) =>
+                                pushToast(
+                                  err instanceof Error ? err.message : bi('置顶失败', 'Pin failed', lang),
+                                  'danger',
+                                ),
+                              );
+                          },
+                        };
+                      case 'computer':
+                        return {
+                          label: bi('电脑', 'Computer', lang),
+                          icon: <Monitor className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('computer', true);
+                            setTab('computer');
+                          },
+                        };
+                      case 'model':
+                        return {
+                          label: bi('模型', 'Model', lang),
+                          icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('model', true);
+                            setLocalSubView('model');
+                          },
+                        };
+                      case 'usage':
+                        return {
+                          label: bi('用量', 'Usage', lang),
+                          icon: <LineChart className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('usage', true);
+                            setLocalSubView('usage');
+                          },
+                        };
+                      case 'context':
+                        return {
+                          label: bi('上下文', 'Context', lang),
+                          icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('context', true);
+                            setLocalSubView('context');
+                          },
+                        };
+                      case 'compact':
+                        return {
+                          label: compacting ? bi('压缩中…', 'Compacting…', lang) : bi('压缩', 'Compact', lang),
+                          icon: compacting
+                            ? <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                            : <Minimize2 className="w-3.5 h-3.5 shrink-0" />,
+                          disabled: compacting,
+                          onClick: () => {
+                            recordQuickAction('compact', true);
+                            void handleCompactContext();
+                          },
+                        };
+                      case 'persona':
+                        return {
+                          label: bi('人设', 'Persona', lang),
+                          icon: <FileText className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('persona', true);
+                            setLocalSubView('persona');
+                          },
+                        };
+                      case 'files':
+                        return {
+                          label: bi('文件', 'Files', lang),
+                          icon: <FolderOpen className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('files', true);
+                            setTab('files');
+                          },
+                        };
+                      case 'skills':
+                        return {
+                          label: bi('技能', 'Skills', lang),
+                          icon: <Wand2 className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('skills', true);
+                            setTab('skills');
+                          },
+                        };
+                      case 'memory':
+                        return {
+                          label: bi('记忆', 'Memory', lang),
+                          icon: <Brain className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('memory', true);
+                            setTab('memory');
+                          },
+                        };
+                      case 'routines':
+                        return {
+                          label: bi('例行任务', 'Routines', lang),
+                          icon: <Clock className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('routines', true);
+                            setTab('routines');
+                          },
+                        };
+                      case 'tools':
+                        return {
+                          label: bi('工具权限', 'Tools', lang),
+                          icon: <Wrench className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('tools', true);
+                            setTab('tools');
+                          },
+                        };
+                      case 'notifications':
+                        return {
+                          label: bi('通知', 'Notifications', lang),
+                          icon: <Bell className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('notifications', true);
+                            setTab('notifications');
+                          },
+                        };
+                      case 'members':
+                        return {
+                          label: bi('群成员', 'Members', lang),
+                          icon: <Users className="w-3.5 h-3.5 shrink-0" />,
+                          onClick: () => {
+                            recordQuickAction('members', true);
+                            setMemberAddOpen((o) => !o);
+                          },
+                        };
+                    }
+                  })();
+
+                  return (
+                    <button
+                      key={action}
+                      type="button"
+                      data-testid={`detail-quick-action-${action}`}
+                      disabled={meta.disabled}
+                      onClick={meta.onClick}
+                      className={`h-7 px-2.5 rounded-full border text-[12px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
+                        meta.active
+                          ? 'bg-[var(--rok-accent)]/12 border-[var(--rok-accent)]/35 text-[var(--rok-accent)]'
+                          : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                      }`}
+                    >
+                      {meta.icon}
+                      <span>{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* 2. 群成员 (n/6) */}
@@ -1400,6 +1679,7 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                   data-testid="detail-add-member-btn"
                   onClick={() => {
                     if (agent.isGroup) {
+                      recordQuickAction('members', false);
                       setMemberAddOpen((o) => !o);
                     } else {
                       setNewGroupOpen(true);
@@ -1469,7 +1749,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                   <button
                     type="button"
                     data-testid="detail-nav-model"
-                    onClick={() => setLocalSubView('model')}
+                    onClick={() => {
+                      recordQuickAction('model', false);
+                      setLocalSubView('model');
+                    }}
                     className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer transition text-left"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -1489,7 +1772,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                   <button
                     type="button"
                     data-testid="detail-nav-usage"
-                    onClick={() => setLocalSubView('usage')}
+                    onClick={() => {
+                      recordQuickAction('usage', false);
+                      setLocalSubView('usage');
+                    }}
                     className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer transition text-left"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -1518,7 +1804,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                     type="button"
                     data-testid="detail-compact-context-btn"
                     disabled={compacting}
-                    onClick={() => void handleCompactContext()}
+                    onClick={() => {
+                      recordQuickAction('compact', false);
+                      void handleCompactContext();
+                    }}
                     className="h-6 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] text-[11px] font-medium hover:bg-[var(--rok-bg-surface-2)] disabled:opacity-50 cursor-pointer transition"
                   >
                     {compacting
@@ -1529,7 +1818,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                 <button
                   type="button"
                   data-testid="detail-nav-context"
-                  onClick={() => setLocalSubView('context')}
+                  onClick={() => {
+                    recordQuickAction('context', false);
+                    setLocalSubView('context');
+                  }}
                   className="w-full rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50 p-3.5 space-y-2.5 text-left cursor-pointer transition"
                 >
                   <div className="flex items-center justify-between gap-2 text-[12.5px]">
@@ -1654,7 +1946,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                 <button
                   type="button"
                   data-testid="detail-nav-persona"
-                  onClick={() => setLocalSubView('persona')}
+                  onClick={() => {
+                    recordQuickAction('persona', false);
+                    setLocalSubView('persona');
+                  }}
                   className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13.5px] font-medium text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer transition text-left"
                 >
                   <span className="flex items-center gap-3 min-w-0">
@@ -1675,7 +1970,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                     key={item.id}
                     type="button"
                     data-testid={`detail-tab-${item.id}`}
-                    onClick={() => setTab(item.id)}
+                    onClick={() => {
+                      recordQuickAction(item.id as BotDetailQuickActionId, false);
+                      setTab(item.id);
+                    }}
                     className="w-full px-3.5 py-2.5 flex items-center justify-between text-[13.5px] font-medium text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]/50 cursor-pointer transition text-left"
                   >
                     <span className="flex items-center gap-3">
@@ -2990,9 +3288,10 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
               </div>
               <RokBotSwitch
                 checked={agent.notifyOnUpdatesEnabled}
-                onChange={(checked) =>
-                  void api.setAgentNotifyOnUpdates(agent.id, checked).then(() => loadAgents())
-                }
+                onChange={(checked) => {
+                  recordQuickAction('mute', false);
+                  void api.setAgentNotifyOnUpdates(agent.id, checked).then(() => loadAgents());
+                }}
               />
             </div>
 
