@@ -200,6 +200,22 @@ internal fun buildExternalWorkbenchUrl(
     return if (WebViewDownloadHelper.shouldAttachBearerAuth(safeUrl, baseGatewayUrl)) safeUrl else null
 }
 
+internal fun isAccidentalHostAppRouteForWorkbench(
+    url: String?,
+    baseGatewayUrl: String?,
+    pluginId: String
+): Boolean {
+    if (pluginId != "agy-remote" && pluginId != "coding-workbench") return false
+    val trimmed = url?.trim().orEmpty()
+    if (trimmed.isEmpty() || !WebViewDownloadHelper.shouldAttachBearerAuth(trimmed, baseGatewayUrl)) {
+        return false
+    }
+    val path = runCatching { URI(trimmed).path }.getOrNull()?.ifEmpty { "/" } ?: return false
+    return path == "/" ||
+        path == "/web" || path.startsWith("/web/") ||
+        path == "/admin" || path.startsWith("/admin/")
+}
+
 internal fun isAllowedWorkbenchNavigation(url: String?, gatewayOrigin: String?): Boolean {
     val trimmed = url?.trim().orEmpty()
     if (trimmed.isEmpty()) return false
@@ -1021,6 +1037,7 @@ private fun WorkbenchIframePane(
     var pageCommitted by remember(tab.id) { mutableStateOf(initialCacheHit?.pageCommitted == true) }
     var errorMsg by remember(tab.id) { mutableStateOf<String?>(null) }
     var retryNonce by remember(tab.id) { mutableIntStateOf(0) }
+    var lastRecoveryAtMs by remember(tab.id) { mutableStateOf(0L) }
     var useCachedEntry by remember(tab.id, desiredTargetKey, nonce, retryNonce) {
         mutableStateOf(
             if (retryNonce > 0 || nonce > 0) null
@@ -1217,6 +1234,14 @@ private fun WorkbenchIframePane(
                                         val urlStr = uri.toString()
                                         val effectiveOrigin = latestGatewayUrlProvider()?.takeIf { it.isNotBlank() }
                                             ?: latestGatewayUrl
+                                        if (request.isForMainFrame &&
+                                            isAccidentalHostAppRouteForWorkbench(urlStr, effectiveOrigin, tab.pluginId)
+                                        ) {
+                                            view?.stopLoading()
+                                            view?.post { callbacks.onRecoverWorkbenchEntry?.invoke() }
+                                                ?: callbacks.onRecoverWorkbenchEntry?.invoke()
+                                            return true
+                                        }
                                         if (isAllowedWorkbenchNavigation(urlStr, effectiveOrigin)) {
                                             return false
                                         }
@@ -1236,6 +1261,20 @@ private fun WorkbenchIframePane(
                                             }
                                         }
                                         return true
+                                    }
+
+                                    override fun onPageStarted(
+                                        view: WebView?,
+                                        pageUrl: String?,
+                                        favicon: android.graphics.Bitmap?
+                                    ) {
+                                        val effectiveOrigin = latestGatewayUrlProvider()?.takeIf { it.isNotBlank() }
+                                            ?: latestGatewayUrl
+                                        if (isAccidentalHostAppRouteForWorkbench(pageUrl, effectiveOrigin, tab.pluginId)) {
+                                            view?.stopLoading()
+                                            view?.post { callbacks.onRecoverWorkbenchEntry?.invoke() }
+                                                ?: callbacks.onRecoverWorkbenchEntry?.invoke()
+                                        }
                                     }
 
                                     override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
@@ -1404,6 +1443,22 @@ private fun WorkbenchIframePane(
                                     "工作台渲染进程已退出，请点击重试。"
                                 } else {
                                     "Workbench renderer exited. Tap Retry."
+                                }
+                            }
+                            entry.callbacks.onRecoverWorkbenchEntry = {
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastRecoveryAtMs >= 1_500L) {
+                                    lastRecoveryAtMs = nowMs
+                                    entry.hasDispatchedLoad = false
+                                    entry.isLoaded = false
+                                    entry.pageCommitted = false
+                                    wv.tag = null
+                                    errorMsg = null
+                                    resolvedUrl = null
+                                    useCachedEntry = null
+                                    pageCommitted = false
+                                    loading = true
+                                    retryNonce += 1
                                 }
                             }
                             entry.callbacks.onShowFileChooser = { cb, types ->

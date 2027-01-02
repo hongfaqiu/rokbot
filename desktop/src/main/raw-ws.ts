@@ -419,13 +419,21 @@ export function connectRawWebSocket(opts: {
     opts.onClose?.(code, reason);
   };
 
+  const sanitizedHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(opts.headers ?? {})) {
+    if (/^(connection|upgrade|sec-websocket-(?:key|version|extensions|accept))$/i.test(k)) {
+      continue;
+    }
+    sanitizedHeaders[k] = v;
+  }
+
   const req = mod.request({
     hostname: u.hostname,
     port: u.port || (isTls ? 443 : 80),
     path: `${u.pathname}${u.search}`,
     method: 'GET',
     headers: {
-      ...(opts.headers ?? {}),
+      ...sanitizedHeaders,
       Upgrade: 'websocket',
       Connection: 'Upgrade',
       'Sec-WebSocket-Key': key,

@@ -767,7 +767,17 @@ export class AgyTunnelHub {
       for (const [k, v] of Object.entries(req.headers)) {
         if (v === undefined) continue;
         const lower = k.toLowerCase();
-        if (lower === 'cookie' || lower === 'authorization') continue;
+        if (
+          lower === 'cookie' ||
+          lower === 'authorization' ||
+          lower === 'host' ||
+          lower === 'origin' ||
+          lower === 'connection' ||
+          lower === 'upgrade' ||
+          /^sec-websocket-(?:key|version|extensions|accept)$/.test(lower)
+        ) {
+          continue;
+        }
         cleanHeaders[lower] = v;
       }
       sendJsonFrame(session.ws, {

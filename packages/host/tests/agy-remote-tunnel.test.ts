@@ -750,6 +750,10 @@ setInterval(() => {}, 1000);
     expect(shim).toContain("abs.protocol === 'https:' ? 'wss:' : (abs.protocol === 'http:' ? 'ws:' : '')");
     expect(shim).toContain('window.Worker = WrappedWorker');
 
+    const { renderAgyOfflineHtml } = await import('../src/plugins/agy-remote/pages.js');
+    const offlineHtml = renderAgyOfflineHtml('offline');
+    expect(offlineHtml).toContain("location.replace('/plugins/agy-remote/'");
+
     const dataDir = await makeTempDir('rokbot-host-agy-cookie-');
     const host = new HostServer({ dataDir, port: 0, host: '127.0.0.1', forceDemoLlm: true });
     hostServers.push(host);
@@ -771,6 +775,7 @@ setInterval(() => {}, 1000);
     const { ticket } = (await ticketRes.json()) as { ticket: string };
 
     const seenCloseCodes: number[] = [];
+    const seenWsOpenHeaders: Array<Record<string, string>> = [];
     const wsUrl = `${host.url.replace(/^http:/, 'ws:')}/local/plugins/agy-remote/tunnel?machineId=mbp-cookie`;
     const deskWs = new WebSocket(wsUrl, { headers: { Authorization: `Bearer ${tok}` } });
     try {
@@ -783,6 +788,7 @@ setInterval(() => {}, 1000);
           deskWs.send(JSON.stringify({ type: 'http_res_chunk', reqId, data: Buffer.from('{"ok":true,"models":[{"id":"m1"}]}').toString('base64') }));
           deskWs.send(JSON.stringify({ type: 'http_res_end', reqId }));
         } else if (msg.type === 'ws_open') {
+          seenWsOpenHeaders.push((msg.headers ?? {}) as Record<string, string>);
           deskWs.send(JSON.stringify({ type: 'ws_open', wsId: String(msg.wsId) }));
         } else if (msg.type === 'ws_close') {
           seenCloseCodes.push(Number(msg.code));
@@ -817,13 +823,20 @@ setInterval(() => {}, 1000);
       expect(await postRes.json()).toMatchObject({ ok: true, models: [{ id: 'm1' }] });
 
       // Closing a WebSocket without status code (1005 on wire) must sanitize to 1000
-      const clientWs = new WebSocket(`${host.url.replace(/^http:/, 'ws:')}/plugins/agy-remote/ws?machine=mbp-cookie`, {
-        headers: { Cookie: sessionCookie!, Origin: host.url },
+      // AND tunnel ws_open headers must strip sec-websocket-extensions (permessage-deflate) while keeping subprotocol
+      const clientWs = new WebSocket(`${host.url.replace(/^http:/, 'ws:')}/plugins/agy-remote/ws?machine=mbp-cookie`, 'rokbot-sub', {
+        headers: {
+          Cookie: sessionCookie!,
+          Origin: host.url,
+          'Sec-WebSocket-Extensions': 'permessage-deflate; client_max_window_bits',
+        },
       });
       await new Promise<void>((r) => clientWs.once('open', () => r()));
       clientWs.close(); // emits 1005 internally in ws
       await new Promise((r) => setTimeout(r, 50));
       expect(seenCloseCodes).toEqual([1000]);
+      expect(seenWsOpenHeaders[0]?.['sec-websocket-extensions']).toBeUndefined();
+      expect(seenWsOpenHeaders[0]?.['sec-websocket-protocol']).toBe('rokbot-sub');
       expect(user.id).toBeTruthy();
     } finally {
       deskWs.close();

@@ -9,6 +9,7 @@ import dev.rokbot.app.ui.plugins.WebViewDownloadHelper
 import dev.rokbot.app.ui.plugins.buildExternalWorkbenchUrl
 import dev.rokbot.app.ui.plugins.buildWorkbenchTabUrl
 import dev.rokbot.app.ui.plugins.buildWorkbenchTargetKey
+import dev.rokbot.app.ui.plugins.isAccidentalHostAppRouteForWorkbench
 import dev.rokbot.app.ui.plugins.resolveExternalWorkbenchOverridePath
 import dev.rokbot.app.ui.plugins.stripSensitiveExternalQueryParams
 import kotlinx.serialization.json.Json
@@ -301,5 +302,19 @@ class WorkbenchAndPluginLinksTest {
             "https://hub.rokbot.dev/plugins/agy-remote/?project=p1#sec",
             stripped
         )
+    }
+
+    @Test
+    fun `isAccidentalHostAppRouteForWorkbench guards root web and admin routes while allowing mounted plugins`() {
+        assertTrue(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/", "https://hub.rokbot.dev", "agy-remote"))
+        assertTrue(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/?theme=light&lang=en", "https://hub.rokbot.dev", "agy-remote"))
+        assertTrue(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/web/", "https://hub.rokbot.dev", "agy-remote"))
+        assertTrue(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/web/login", "https://hub.rokbot.dev", "coding-workbench"))
+        assertTrue(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/admin/", "https://hub.rokbot.dev", "agy-remote"))
+        assertFalse(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/plugins/agy-remote/?theme=light", "https://hub.rokbot.dev", "agy-remote"))
+        assertFalse(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/plugins/coding-workbench/", "https://hub.rokbot.dev", "coding-workbench"))
+        assertFalse(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/c/conv-123", "https://hub.rokbot.dev", "agy-remote"))
+        assertFalse(isAccidentalHostAppRouteForWorkbench("https://hub.rokbot.dev/web/", "https://hub.rokbot.dev", "other-plugin"))
+        assertFalse(isAccidentalHostAppRouteForWorkbench("https://evil.example/web/", "https://hub.rokbot.dev", "agy-remote"))
     }
 }
