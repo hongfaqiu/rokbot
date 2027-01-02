@@ -480,8 +480,9 @@ export class AgentKernel {
           emitted.cardId,
           req.subagentId,
           req.signal,
+          { expiresAtMs: emitted.expiresAtMs },
         );
-        return decision === 'allow-once' ? 'allow' : decision;
+        return decision === 'allow-once' ? 'allow' : decision === 'timeout' ? 'expire' : decision;
       },
       requestElicitation: async ({ agentId, conversationAgentId, requestId, profileName, req, signal }) => {
         const conv = this.db.getAgentRecord(conversationAgentId) ?? this.db.getAgentRecord(agentId);

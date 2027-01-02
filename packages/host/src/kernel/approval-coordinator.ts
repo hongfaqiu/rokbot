@@ -32,7 +32,7 @@ import type { VoiceActivity } from './worker-activity.js';
 import type { WebhookDispatcher } from './webhooks.js';
 import { journaledToolResult, type ToolResultPublisher } from './tool-results.js';
 
-export type SubagentApprovalDecision = 'allow' | 'allow-once' | 'always' | 'deny' | 'expire' | 'abort';
+export type SubagentApprovalDecision = 'allow' | 'allow-once' | 'always' | 'deny' | 'expire' | 'abort' | 'timeout';
 
 export interface AutomationApprovalOutcome {
   decision: string;
@@ -324,6 +324,7 @@ export class ApprovalCoordinator {
     cardId?: string;
     now?: number;
     expiresAtMs?: number;
+    maxExpiresAtMs?: number;
     author?: { id: string; name: string; kind: 'agent' };
     regeneratedFromEntryId?: string;
     parkedBatch?: ParkedToolBatch | null;
@@ -346,10 +347,14 @@ export class ApprovalCoordinator {
     const cardId = params.cardId ?? `apr-${uuid().slice(0, 12)}`;
     const automationRun = params.automationRun;
     const clampedExpiry = computeAutomationApprovalExpiresAtMs(now, automationRun);
-    const expiresAtMs =
+    const baseExpiry =
       params.expiresAtMs !== undefined
         ? (automationRun ? Math.min(params.expiresAtMs, clampedExpiry) : params.expiresAtMs)
         : clampedExpiry;
+    const expiresAtMs =
+      typeof params.maxExpiresAtMs === 'number' && Number.isFinite(params.maxExpiresAtMs)
+        ? Math.min(baseExpiry, params.maxExpiresAtMs)
+        : baseExpiry;
     const reason = review.reason ?? String(tc.arguments.reason ?? '');
     const rawSubtitle = String(tc.arguments.subtitle ?? 'Requires approval');
     const routinePrefix = automationRun ? `[Routine: ${automationRun.automationName}] ` : '';
@@ -479,29 +484,123 @@ export class ApprovalCoordinator {
 
   /** Register before checking the signal so an already-aborted worker also closes its card. */
   async waitForSubagentApproval(
-    approvalTargetId: string, entryId: string, subagentId: string, signal: AbortSignal,
+    approvalTargetId: string,
+    entryId: string,
+    subagentId: string,
+    signal: AbortSignal,
+    opts?: {
+      deadlineMs?: number;
+      expiresAtMs?: number;
+      timeoutReason?: string;
+    },
   ): Promise<SubagentApprovalDecision> {
     const key = this.subagentApprovalWaiterKey(approvalTargetId, entryId);
-    const abort = () => this.cancelPendingSubagentApproval(
-      approvalTargetId, entryId, 'Subagent aborted while waiting for approval',
-    );
+    const MAX_SET_TIMEOUT_MS = 2_147_483_647;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = () => {
+      if (deadlineTimer !== undefined) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = undefined;
+      }
+      if (expiryTimer !== undefined) {
+        clearTimeout(expiryTimer);
+        expiryTimer = undefined;
+      }
+    };
+    const abort = () =>
+      this.cancelPendingSubagentApproval(
+        approvalTargetId,
+        entryId,
+        'Subagent aborted while waiting for approval',
+        'abort',
+      );
     try {
       return await new Promise<SubagentApprovalDecision>((resolve) => {
-        this.pendingSubagentApprovals.set(key, { subagentId, approvalTargetId, entryId, resolve });
+        let settled = false;
+        const finish = (decision: SubagentApprovalDecision) => {
+          if (settled) return;
+          settled = true;
+          clearTimers();
+          signal.removeEventListener('abort', abort);
+          this.pendingSubagentApprovals.delete(key);
+          resolve(decision);
+        };
+        this.pendingSubagentApprovals.set(key, { subagentId, approvalTargetId, entryId, resolve: finish });
         signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) abort();
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+
+        const deadlineMs =
+          typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs) && opts.deadlineMs > 0
+            ? opts.deadlineMs
+            : undefined;
+        const expiresAtMs =
+          typeof opts?.expiresAtMs === 'number' && Number.isFinite(opts.expiresAtMs) && opts.expiresAtMs > 0
+            ? opts.expiresAtMs
+            : undefined;
+
+        const armDeadlineTimer = () => {
+          if (settled || deadlineMs === undefined) return;
+          const remaining = deadlineMs - Date.now();
+          if (remaining <= 0) {
+            this.cancelPendingSubagentApproval(
+              approvalTargetId,
+              entryId,
+              opts?.timeoutReason ?? 'Subagent exceeded wall-clock timeout while waiting for approval',
+              'timeout',
+            );
+            return;
+          }
+          if (remaining <= MAX_SET_TIMEOUT_MS) {
+            deadlineTimer = setTimeout(armDeadlineTimer, remaining);
+            deadlineTimer.unref?.();
+          }
+        };
+
+        const armExpiryTimer = () => {
+          if (settled || expiresAtMs === undefined) return;
+          const remaining = expiresAtMs - Date.now();
+          if (remaining <= 0) {
+            void this.resolveApproval({ agentId: approvalTargetId, entryId, decision: 'expire' })
+              .then(() => finish('expire'))
+              .catch(() => finish('expire'));
+            return;
+          }
+          if (remaining <= MAX_SET_TIMEOUT_MS) {
+            expiryTimer = setTimeout(armExpiryTimer, remaining);
+            expiryTimer.unref?.();
+          }
+        };
+
+        if (deadlineMs !== undefined) {
+          armDeadlineTimer();
+        }
+        // Only arm a card-TTL timer when the card expires strictly before the task deadline;
+        // otherwise the task deadline path settles the card and terminates the worker.
+        if (!settled && expiresAtMs !== undefined && (deadlineMs === undefined || expiresAtMs < deadlineMs)) {
+          armExpiryTimer();
+        }
       });
     } finally {
+      clearTimers();
       signal.removeEventListener('abort', abort);
       this.pendingSubagentApprovals.delete(key);
     }
   }
 
   /**
-   * Cancel a pending approval card on abort. Claims the card atomically first so a
+   * Cancel a pending approval card on abort/timeout. Claims the card atomically first so a
    * concurrent click/sweeper always wins cleanly; never routes through `resolveApproval('deny')`.
    */
-  cancelPendingSubagentApproval(approvalTargetId: string, entryId: string, reason: string): void {
+  cancelPendingSubagentApproval(
+    approvalTargetId: string,
+    entryId: string,
+    reason: string,
+    waiterDecision: SubagentApprovalDecision = 'abort',
+  ): void {
     const key = this.subagentApprovalWaiterKey(approvalTargetId, entryId);
     // `resolveApproval` claims the row and releases the waiter synchronously with no await in
     // between, so any waiter still present here has not been settled and must be released even if
@@ -510,7 +609,7 @@ export class ApprovalCoordinator {
       const waiter = this.pendingSubagentApprovals.get(key);
       if (waiter) {
         this.pendingSubagentApprovals.delete(key);
-        waiter.resolve('abort');
+        waiter.resolve(waiterDecision);
       }
     };
     if (!this.deps.db.db.open) {
