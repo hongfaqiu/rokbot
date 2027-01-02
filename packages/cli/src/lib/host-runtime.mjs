@@ -41,7 +41,7 @@ function resolveDataDir(home, env = process.env) {
   return raw ? path.resolve(home, expandHome(raw)) : path.join(home, 'data');
 }
 
-function readNativeHostVersion(entryPath) {
+export function readNativeHostVersion(entryPath) {
   const root = nativeHostRootDir(entryPath);
   for (const file of ['package.json', '.rokbot-installed.json']) {
     try {
@@ -68,7 +68,7 @@ function parseSemver(raw) {
   };
 }
 
-function compareSemver(a, b) {
+export function compareSemver(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
   if (!pa || !pb) return null;

@@ -24,11 +24,12 @@ rokbot ui           # Explicitly open TUI (supports --url http://127.0.0.1:18990
 
 ```bash
 rokbot init [--mode native|docker|source] [--port 18990] [--yes] [--start]
-rokbot up | down | restart | status [--json] | logs [host|box|tailcat] [-f]
-rokbot admin [status|setup|reset|setup-token]
-rokbot config [show|model|route|box|network|voice]
-rokbot bot [list|create|model|fallbacks|box]
-rokbot update [host|box|all] [--check] [--yes]
+rokbot up | down | restart | status [--json] | logs [host|tailcat] [-f]
+rokbot version [--offline] [--json]
+rokbot admin [status|setup|reset|setup-token] [--help]
+rokbot config [show|model|box|network]
+rokbot bot [list|model|fallbacks|box]
+rokbot update [all|host|box|cli] [--check] [--yes]
 rokbot tailcat [status|init|install|start|stop|restart|link|qr|probe|nat|config|rotate|cutover|uninstall|logs]
 rokbot doctor [--json]
 ```

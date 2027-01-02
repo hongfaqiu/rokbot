@@ -84,14 +84,23 @@ When a user prompt includes \`[RokBot Handoff: <handoffId> ...]\` or references 
 
 export const MCP_HELP = `用法：rokbot mcp <子命令> [选项]
 
+管理本机编程工具的 RokBot MCP 桥接配置与 Stdio 代理服务。
+
 子命令：
-  status [--json]                                  查看 Host MCP 状态与本机 8 大编程工具接入情况
-  install [tool|all] [--url U] [--token T] [--stdio] [--allow-raw-token]
-                                                   自动写入 MCP 配置（不指定 tool 默认检测并列出）
-  uninstall [tool|all]                             卸载 RokBot MCP 配置（不影响其他已装 MCP）
-  print-config [tool] [--url U] [--token T] [--stdio]
-                                                   打印可直接粘贴的配置片段与 CLI 命令
-  serve [--url U] [--token T]                      启动 Stdio <-> Streamable HTTP MCP 零依赖桥接器
+  status                          查看 Host MCP 状态与本机 8 大编程工具接入情况
+  install [tool|all]              自动写入 MCP 配置（不指定 tool 默认提示）
+  uninstall [tool|all]            卸载 RokBot MCP 配置（不影响其他已装 MCP）
+  print-config [tool]             打印可直接粘贴的配置片段与 CLI 命令
+  serve                           启动 Stdio <-> Streamable HTTP MCP 零依赖桥接器
+
+选项：
+  --url <URL>                     指定 Host 或 MCP Endpoint 地址
+  --token <TOKEN>                 指定 MCP 访问令牌（或使用 ROKBOT_MCP_TOKEN）
+  --stdio                         使用 Stdio 桥接模式配置（install / print-config）
+  --allow-raw-token               允许在无法换取专用令牌时回退写入原始令牌
+  --json                          以 JSON 格式输出结果（status）
+  --home <目录>                   实例目录（默认 ~/rokbot，或 ROKBOT_HOME）
+  -h, --help                      显示帮助
 
 支持的 tool：${MCP_TOOL_DEFINITIONS.map((d) => d.id).join(', ')}`;
 
