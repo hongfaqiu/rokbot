@@ -138,6 +138,7 @@ export class ModelRouter {
   }
 
   refreshExportedUsagePrices(): void {
+    clearResolvedCandidateCache(this.demoProvider);
     refreshExportedUsagePrices(this.db);
   }
 
