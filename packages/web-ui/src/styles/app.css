@@ -696,14 +696,14 @@ html.rok-transparent-shell #root {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--rok-stroke-soft);
-  background-color: color-mix(in srgb, var(--rok-bg-card) 96%, transparent);
+  padding: 2px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rok-stroke-soft) 65%, transparent);
+  background-color: transparent;
 }
 
 .rok-code-block pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 6px 10px 8px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 13.5px;
   line-height: 20px;
@@ -1720,7 +1720,7 @@ html.rok-transparent-shell #root {
 
 /* Search keyword highlight */
 .rok-search-mark {
-  background-color: color-mix(in srgb, var(--rok-blue-accent) 22%, transparent);
+  background-color: color-mix(in srgb, var(--rok-accent) 18%, transparent);
   color: inherit;
   border-radius: 3px;
   padding: 0 2px;

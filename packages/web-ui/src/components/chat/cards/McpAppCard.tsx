@@ -148,7 +148,7 @@ export const McpAppCard: React.FC<{
           href={safeAppUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-[12px] text-[var(--rok-blue-accent)] underline break-all block"
+          className="text-[12px] text-[var(--rok-text-primary)] underline break-all block"
         >
           {data.url}
         </a>

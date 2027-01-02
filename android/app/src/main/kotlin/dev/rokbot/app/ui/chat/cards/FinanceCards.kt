@@ -248,7 +248,7 @@ fun FinanceCards(
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("$side $sym", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     qty?.let { Text("${it.toInt()} @ ${formatMoney(oPrice, currency)}", color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp)) }
-                    st?.let { StatusPill(label = it, color = colors.blueAccent) }
+                    st?.let { StatusPill(label = it, color = colors.textSecondary) }
                 }
             }
         }

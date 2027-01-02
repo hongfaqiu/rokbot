@@ -786,7 +786,7 @@ export const SearchDialog: React.FC = () => {
 
   const renderMediaIcon = (item: SearchMediaItem) => {
     if (item.kind === 'image' || item.mimeType?.startsWith('image/')) {
-      return <ImageIcon className="w-4 h-4 text-[var(--rok-blue-accent)]" />;
+      return <ImageIcon className="w-4 h-4 text-[var(--rok-text-primary)]" />;
     }
     if (item.kind === 'video' || item.mimeType?.startsWith('video/')) {
       return <FileVideo className="w-4 h-4 text-[var(--rok-text-secondary)]" />;
@@ -1126,7 +1126,7 @@ export const SearchDialog: React.FC = () => {
                 onClick={() => setMediaKind(f.id)}
                 className={`h-7 px-2.5 rounded-full text-[11.5px] font-semibold cursor-pointer transition ${
                   mediaKind === f.id
-                    ? 'bg-[var(--rok-blue-accent)] text-white'
+                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                     : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
                 }`}
               >

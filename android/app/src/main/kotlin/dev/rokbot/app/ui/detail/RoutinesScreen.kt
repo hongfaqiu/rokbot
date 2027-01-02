@@ -1155,7 +1155,7 @@ private fun RoutinesCrudContent(
                                 Icon(
                                     imageVector = rowIcon,
                                     contentDescription = null,
-                                    tint = if (effectiveEnabled) colors.blueAccent else colors.textMuted,
+                                    tint = if (effectiveEnabled) colors.textPrimary else colors.textMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.width(12.dp))
@@ -1219,7 +1219,7 @@ private fun RoutinesCrudContent(
                             }
                             if (isRowBusy) {
                                 LinearProgressIndicator(
-                                    color = colors.blueAccent,
+                                    color = colors.accent,
                                     trackColor = colors.bgSurface2,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1906,7 +1906,7 @@ private fun RoutineEditorSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Public, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Public, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = tr(
                                         "创建后将自动生成专属 Webhook 地址与 Bearer 密钥。",

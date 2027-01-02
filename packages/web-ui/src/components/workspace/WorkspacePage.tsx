@@ -1067,14 +1067,14 @@ export const WorkspacePage: React.FC = () => {
                   >
                     {ptrPhase === 'refreshing' ? (
                       <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)]" />
                         <span>{bi('正在刷新…', 'Refreshing…', lang)}</span>
                       </>
                     ) : (
                       <>
                         <RefreshCw
                           className={`w-3.5 h-3.5 transition-transform ${
-                            ptrPhase === 'ready' ? 'rotate-180 text-[var(--rok-blue-accent)]' : ''
+                            ptrPhase === 'ready' ? 'rotate-180 text-[var(--rok-text-primary)]' : ''
                           }`}
                         />
                         <span>
@@ -1164,7 +1164,7 @@ export const WorkspacePage: React.FC = () => {
               title={bi('拖拽调整宽度，拖窄自动收起（双击切换）', 'Drag to resize; drag narrow to collapse (double-click to toggle)', lang)}
               onMouseDown={startResize}
               onDoubleClick={() => toggleSidebarCollapsed()}
-              className="w-1.5 -ml-[1px] cursor-col-resize hover:bg-[var(--rok-blue-accent)]/35 active:bg-[var(--rok-blue-accent)]/55 transition-colors shrink-0 z-20"
+              className="w-1.5 -ml-[1px] cursor-col-resize hover:bg-[var(--rok-accent)]/25 active:bg-[var(--rok-accent)]/40 transition-colors shrink-0 z-20"
             />
 
             <div
@@ -1183,7 +1183,7 @@ export const WorkspacePage: React.FC = () => {
                   <div
                     data-testid="right-stage-resize-handle"
                     onMouseDown={startRightResize}
-                    className="w-1 cursor-col-resize hover:bg-[var(--rok-blue-accent)]/40 transition-colors shrink-0"
+                    className="w-1 cursor-col-resize hover:bg-[var(--rok-accent)]/25 transition-colors shrink-0"
                   />
                   <div
                     data-testid="right-stage-pane"

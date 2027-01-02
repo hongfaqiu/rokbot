@@ -1006,7 +1006,7 @@ fun MessageBubbleView(
                                     Icon(
                                         imageVector = Icons.Rounded.CallSplit,
                                         contentDescription = null,
-                                        tint = if (botTint.enabled) botTint.strong else sand.blueAccent,
+                                        tint = if (botTint.enabled) botTint.strong else colors.textSecondary,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
@@ -1464,13 +1464,13 @@ fun CanvasPreviewCard(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(colors.blueAccent.copy(alpha = 0.12f)),
+                        .background(colors.bgSurface2),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = colors.blueAccent,
+                        tint = colors.textPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1530,8 +1530,8 @@ fun MessageReactionBar(
     val botTint = LocalBotTint.current
     val view = LocalView.current
     val density = LocalDensity.current
-    val activeAccent = if (botTint.enabled) botTint.strong else colors.blueAccent
-    val activeFill = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = if (colors.isDark) 0.26f else 0.14f)
+    val activeAccent = if (botTint.enabled) botTint.strong else colors.textPrimary
+    val activeFill = if (botTint.enabled) botTint.pale else colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.10f)
     val liftY = if (overlapBubbleBottom) (-8).dp else 4.dp
 
     FlowRow(
@@ -1708,7 +1708,7 @@ fun WorkingStepPill(
                     id = "working_mini_orb",
                     style = BotAvatarStyle.orb,
                     shapeKey = "blob",
-                    baseColor = if (botTint.enabled) botTint.strong else colors.blueAccent,
+                    baseColor = if (botTint.enabled) botTint.strong else colors.accent,
                     size = 20.dp,
                     isActive = true
                 )
@@ -3321,7 +3321,7 @@ private fun AttachmentImageCard(
                     )
                     Text(
                         text = tr("点按重试", "Tap to retry"),
-                        color = colors.blueAccent,
+                        color = colors.textPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -5053,12 +5053,12 @@ fun RoutineSuggestionCardView(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = colors.blueAccent.copy(alpha = 0.14f)
+                            color = colors.bgSurface2
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Schedule,
                                 contentDescription = null,
-                                tint = colors.blueAccent,
+                                tint = colors.textPrimary,
                                 modifier = Modifier
                                     .padding(8.dp)
                                     .size(18.dp)
@@ -5232,7 +5232,7 @@ fun AgentCommChip(
             )
             Spacer(Modifier.width(8.dp))
             when {
-                isRunning -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = colors.blueAccent)
+                isRunning -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = colors.textPrimary)
                 isError -> Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = colors.danger, modifier = Modifier.size(15.dp))
                 else -> Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, tint = colors.success, modifier = Modifier.size(15.dp))
             }

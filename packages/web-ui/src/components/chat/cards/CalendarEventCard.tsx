@@ -80,7 +80,7 @@ export const CalendarEventCard: React.FC<{
           href={safeMeetingUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[12px] font-semibold"
+          className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-[12px] font-semibold"
         >
           <Video className="w-3.5 h-3.5" />
           <span>Join Meeting</span>

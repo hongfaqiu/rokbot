@@ -831,9 +831,9 @@ const ChatPaneInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false })
       {dragDropActive && (
         <div
           data-testid="chat-drop-overlay"
-          className="absolute inset-0 z-40 bg-[var(--rok-bg-paper)]/85 backdrop-blur-xs border-2 border-dashed border-[var(--rok-blue-accent)] rounded-[18px] m-2 flex flex-col items-center justify-center gap-2 pointer-events-none"
+          className="absolute inset-0 z-40 bg-[var(--rok-bg-paper)]/85 backdrop-blur-xs border-2 border-dashed border-[var(--rok-accent)]/60 rounded-[18px] m-2 flex flex-col items-center justify-center gap-2 pointer-events-none"
         >
-          <FolderDown className="w-9 h-9 text-[var(--rok-blue-accent)]" />
+          <FolderDown className="w-9 h-9 text-[var(--rok-text-primary)]" />
           <div className="text-[15px] font-semibold text-[var(--rok-text-primary)]">
             {bi('松开即可添加图片、视频、音频或文件', 'Drop files, images, video, or audio to attach', lang)}
           </div>
@@ -1369,10 +1369,10 @@ const ChatPaneInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false })
         >
           <div className="flex items-center gap-2 min-w-0">
             {ttsStatus === 'loading' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)] shrink-0" />
             ) : (
               <Volume2
-                className={`w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0 ${
+                className={`w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0 ${
                   ttsStatus === 'playing' ? 'animate-pulse' : ''
                 }`}
               />
@@ -1412,10 +1412,10 @@ const ChatPaneInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false })
             data-testid="voice-call-nudge-banner"
             className={`rok-spring-sheet rok-popover-spring ${
               findOpen || showConnectionBanner || ttsStatus !== 'idle' ? 'mt-2' : 'mt-[56px]'
-            } mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3.5 py-2 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-blue-accent)]/35 shadow-[var(--rok-shadow-card)] flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
+            } mx-auto w-[calc(100%-32px)] sm:w-[calc(100%-48px)] max-w-[752px] px-3.5 py-2 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-[var(--rok-shadow-card)] flex items-center justify-between gap-2.5 text-[12.5px] shrink-0 z-10`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] flex items-center justify-center shrink-0">
+              <span className="w-7 h-7 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] flex items-center justify-center shrink-0">
                 <Phone className="w-3.5 h-3.5" />
               </span>
               <div className="min-w-0">
@@ -1446,7 +1446,7 @@ const ChatPaneInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false })
                   );
                   dismissVoiceCallNudge();
                 }}
-                className="h-7 px-3 rounded-full bg-[var(--rok-blue-accent)] text-white text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-95 transition"
+                className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-95 transition"
               >
                 <Phone className="w-3 h-3" />
                 <span>{bi('加入语音通话', 'Join Voice Call', lang)}</span>

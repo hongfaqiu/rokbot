@@ -46,7 +46,7 @@ fun DraftMessageCard(
 
     RichCardShell(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.EditNote, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.EditNote, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
             Text(
                 text = item.title ?: tr("消息草稿 ($channel)", "Draft ($channel)"),
                 color = colors.textPrimary,
@@ -109,15 +109,15 @@ fun DraftMessageCard(
                     }
                 },
                 shape = RoundedCornerShape(RokBotRadius.pill),
-                color = colors.blueAccent.copy(alpha = 0.12f)
+                color = colors.bgSurface2
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(14.dp))
-                    Text(tr("分享/发送", "Share"), color = colors.blueAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.Share, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
+                    Text(tr("分享/发送", "Share"), color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

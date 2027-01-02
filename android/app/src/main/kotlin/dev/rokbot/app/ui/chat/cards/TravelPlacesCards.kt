@@ -38,7 +38,7 @@ fun TravelPlacesCards(
 
     RichCardShell(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(headerIcon, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(20.dp))
+            Icon(headerIcon, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
             Text(headerTitle, color = colors.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
         }
 

@@ -691,7 +691,7 @@ private struct RootContentView: View {
             .presentationDetents([.height(310)])
             .presentationCornerRadius(RokBotRadius.sheet)
         }
-        .tint(PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent))
+        .tint(PluginVisualHelper.accentColor(session: session, fallback: p.accent))
     }
 
     private func syncWindowAppearance(scheme: ColorScheme, appearance: AppAppearance) {

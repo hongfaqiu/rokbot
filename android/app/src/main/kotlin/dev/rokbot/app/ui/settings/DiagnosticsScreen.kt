@@ -441,7 +441,7 @@ fun DiagnosticsSubpage(
                                         } else {
                                             tr("切回 Tailcat 优先", "Prefer Tailcat")
                                         },
-                                        color = colors.blueAccent,
+                                        color = colors.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp
                                     )
@@ -607,7 +607,7 @@ fun DiagnosticsSubpage(
                                         haptics.tick()
                                         switchPreferTailcat(false)
                                     }) {
-                                        Text(tr("切换公网 HTTPS", "Use Public HTTPS"), color = colors.blueAccent, fontWeight = FontWeight.SemiBold)
+                                        Text(tr("切换公网 HTTPS", "Use Public HTTPS"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                                 TextButton(onClick = {
@@ -617,7 +617,7 @@ fun DiagnosticsSubpage(
                                     Text(tr("重试连接", "Retry"), color = colors.danger, fontWeight = FontWeight.SemiBold)
                                 }
                                 TextButton(onClick = onOpenPairing) {
-                                    Text(tr("切换 / 重配连接", "Switch / Reconfigure"), color = colors.blueAccent, fontWeight = FontWeight.SemiBold)
+                                    Text(tr("切换 / 重配连接", "Switch / Reconfigure"), color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }

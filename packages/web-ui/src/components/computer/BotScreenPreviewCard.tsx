@@ -221,7 +221,7 @@ export const BotScreenPreviewCard: React.FC<BotScreenPreviewCardProps> = ({
               handleOpenModal();
             }
           }}
-          className="aspect-[16/10] w-full rounded-[12px] bg-[#141414] overflow-hidden relative group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-blue-accent)]"
+          className="aspect-[16/10] w-full rounded-[12px] bg-[#141414] overflow-hidden relative group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rok-accent)]"
           style={{ boxShadow: 'inset 0 0 0 0.5px rgba(0, 0, 0, 0.08)' }}
         >
           {vncThumbnail?.dataUrl && (

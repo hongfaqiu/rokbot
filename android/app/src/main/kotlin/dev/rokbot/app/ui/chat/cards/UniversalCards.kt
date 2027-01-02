@@ -98,7 +98,8 @@ internal fun cardToneColor(tone: String?): Color {
         "warning" -> Color(0xFFF59E0B)
         "danger", "caution" -> Color(0xFFEF4444)
         "important" -> colors.semanticPurple
-        else -> colors.blueAccent
+        "info" -> colors.blueAccent
+        else -> colors.textPrimary
     }
 }
 
@@ -208,7 +209,7 @@ private fun BulletRows(rawItems: JsonArray?, ordered: Boolean = false) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
                 Text(
                     text = if (ordered) "${idx + 1}." else "•",
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -259,7 +260,7 @@ private fun StepRows(items: List<JsonObject>) {
             val meta = step.str("duration") ?: step.str("meta")
             val (icon, tint) = when (status) {
                 "done" -> Icons.Rounded.CheckCircle to Color(0xFF10B981)
-                "active" -> Icons.Rounded.Schedule to colors.blueAccent
+                "active" -> Icons.Rounded.Schedule to colors.textPrimary
                 "warning" -> Icons.Rounded.Warning to Color(0xFFF59E0B)
                 "error" -> Icons.Rounded.Cancel to Color(0xFFEF4444)
                 "skipped" -> Icons.Rounded.RemoveCircleOutline to colors.textMuted
@@ -359,14 +360,14 @@ fun ComparisonCard(item: NormalizedChatItem.RichCard, modifier: Modifier = Modif
             val badge = opt.str("badge") ?: if (recommended) tr("推荐", "Best") else null
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (recommended) colors.blueAccent.copy(alpha = 0.08f) else colors.bgSurface2,
-                border = BorderStroke(0.75.dp, if (recommended) colors.blueAccent.copy(alpha = 0.45f) else colors.border),
+                color = if (recommended) colors.accent.copy(alpha = if (colors.isDark) 0.10f else 0.05f) else colors.bgSurface2,
+                border = BorderStroke(0.75.dp, if (recommended) colors.accent.copy(alpha = 0.35f) else colors.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(opt.str("name").orEmpty(), color = colors.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        if (!badge.isNullOrBlank()) StatusPill(label = badge, color = colors.blueAccent)
+                        if (!badge.isNullOrBlank()) StatusPill(label = badge, color = colors.textPrimary)
                     }
                     val meta = listOfNotNull(
                         opt.scalarStr("price"),
@@ -417,7 +418,7 @@ fun StepsCard(item: NormalizedChatItem.RichCard, modifier: Modifier = Modifier) 
                 item.title?.let { Text(it, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                 item.subtitle?.let { Text(it, color = colors.textMuted, fontSize = 12.sp) }
             }
-            StatusPill(label = "$pct%", color = colors.blueAccent)
+            StatusPill(label = "$pct%", color = colors.textSecondary)
         }
         Box(
             modifier = Modifier
@@ -431,7 +432,7 @@ fun StepsCard(item: NormalizedChatItem.RichCard, modifier: Modifier = Modifier) 
                     .fillMaxWidth(pct / 100f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(999.dp))
-                    .background(colors.blueAccent)
+                    .background(colors.accent)
             )
         }
         StepRows(steps)

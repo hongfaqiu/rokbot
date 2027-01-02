@@ -335,13 +335,13 @@ const DottedWaveform: React.FC<{
         : muted && activity !== 'agent-speaking'
           ? 'bg-[var(--rok-text-muted)]/45'
           : activity === 'agent-speaking'
-            ? 'bg-[var(--rok-blue-accent)]'
+            ? 'bg-[var(--rok-accent)]'
             : activity === 'caller-speaking'
               ? 'bg-[var(--rok-success)]'
               : activity === 'agent-thinking'
-                ? 'bg-[var(--rok-blue-accent)]/75'
+                ? 'bg-[var(--rok-accent)]/75'
                 : phase === 'live'
-                  ? 'bg-[var(--rok-blue-accent)]/55'
+                  ? 'bg-[var(--rok-accent)]/55'
                   : 'bg-[var(--rok-text-muted)]/50';
 
   const center = (dotCount - 1) / 2;
@@ -3373,7 +3373,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         value={liveInput}
         onChange={(e) => setLiveInput(e.target.value)}
         placeholder={bi('输入并发送至当前语音通话…', 'Type to speak in live call…', lang)}
-        className="flex-1 h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12.5px] outline-none focus:ring-1 focus:ring-[var(--rok-blue-accent)]"
+        className="flex-1 h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12.5px] outline-none focus:ring-1 focus:ring-[var(--rok-text-primary)]/25"
       />
       <button
         type="submit"
@@ -3623,7 +3623,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   onClick={() => {
                     retryConnectRef.current?.();
                   }}
-                  className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
                 >
                   <RefreshCw className="w-3 h-3" />
                   {bi('重连', 'Reconnect', lang)}
@@ -3689,7 +3689,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   title={bi('转接通话', 'Transfer call', lang)}
                   className={`h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium transition cursor-pointer ${
                     transferOpen
-                      ? 'bg-[var(--rok-blue-accent)] text-white'
+                      ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                       : 'bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
                   }`}
                 >
@@ -3733,7 +3733,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             >
               <span
                 aria-hidden="true"
-                className={`absolute inset-0 rounded-full border border-[var(--rok-blue-accent)]/25 transition-transform duration-300 ${
+                className={`absolute inset-0 rounded-full border border-[var(--rok-accent)]/25 transition-transform duration-300 ${
                   isOrbActive ? 'rok-acoustic-ring' : 'opacity-45'
                 }`}
                 style={{ transform: `scale(${ringScale})` }}
@@ -3741,7 +3741,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               {!isCompactHero && (
                 <span
                   aria-hidden="true"
-                  className={`absolute inset-2 rounded-full border border-[var(--rok-blue-accent)]/35 transition-transform duration-300 ${
+                  className={`absolute inset-2 rounded-full border border-[var(--rok-accent)]/35 transition-transform duration-300 ${
                     isOrbActive ? 'rok-acoustic-ring' : 'opacity-60'
                   }`}
                   style={isOrbActive ? { animationDelay: '0.7s' } : undefined}
@@ -3749,7 +3749,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               )}
               <span
                 aria-hidden="true"
-                className={`absolute rounded-full bg-[var(--rok-blue-accent)]/10 blur-md pointer-events-none ${
+                className={`absolute rounded-full bg-[var(--rok-accent)]/10 blur-md pointer-events-none ${
                   isCompactHero ? 'inset-1' : 'inset-4'
                 }`}
               />
@@ -3888,7 +3888,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   onClick={() => {
                     retryConnectRef.current?.();
                   }}
-                  className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
                 >
                   <RefreshCw className="w-3 h-3" />
                   {bi('重连', 'Reconnect', lang)}
@@ -3930,7 +3930,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                       {streamingBotLine}
                       <span
                         aria-hidden="true"
-                        className="inline-block w-1.5 h-1.5 ml-1.5 rounded-full bg-[var(--rok-blue-accent)] animate-pulse align-middle"
+                        className="inline-block w-1.5 h-1.5 ml-1.5 rounded-full bg-[var(--rok-accent)] animate-pulse align-middle"
                       />
                     </div>
                   </div>
@@ -3959,7 +3959,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 type="button"
                 data-testid="voice-manual-commit-btn"
                 onClick={handleManualCommit}
-                className="w-full h-9 rounded-full bg-[var(--rok-blue-accent)] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-90 transition cursor-pointer active:scale-[0.98]"
+                className="w-full h-9 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-90 transition cursor-pointer active:scale-[0.98]"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{bi('说完发送', 'Done speaking', lang)}</span>
@@ -4020,7 +4020,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               }
               className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
                 screenVisionEnabled
-                  ? 'bg-[var(--rok-blue-accent)] text-white'
+                  ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
                   : 'bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]/60'
               }`}
             >

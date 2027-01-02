@@ -314,7 +314,7 @@ export const SettingsModal: React.FC = () => {
 
     const HIGHLIGHT_CLASSES = [
       'ring-2',
-      'ring-[var(--rok-blue-accent)]',
+      'ring-[var(--rok-accent)]',
       'rounded-[14px]',
       'rok-anchor-highlight',
     ];

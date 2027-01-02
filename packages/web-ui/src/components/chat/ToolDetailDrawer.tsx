@@ -208,7 +208,7 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
             <Wrench className="w-4 h-4 text-[var(--rok-text-secondary)] shrink-0" />
             <span className="font-semibold text-[15px] truncate">{name}</span>
             {status === 'running' || status === 'pending' ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-primary)]" />
             ) : status === 'error' || status === 'failed' ? (
               <AlertCircle className="w-4 h-4 text-[var(--rok-danger)]" />
             ) : (
@@ -277,7 +277,7 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
                   className="rounded-[12px] border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)]/60 p-3 space-y-3"
                 >
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] font-semibold">
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)] font-semibold">
                       ACP
                     </span>
                     {parsedAcpRun.profileId && (
@@ -292,7 +292,7 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
                             ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
                             : parsedAcpRun.status === 'failed'
                               ? 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-                              : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                              : 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                         }`}
                       >
                         {parsedAcpRun.status}
@@ -333,7 +333,7 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
                               {isDone ? (
                                 <CheckCircle2 className="w-3.5 h-3.5 text-[var(--rok-success)] shrink-0 mt-0.5" />
                               ) : isActive ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0 mt-0.5" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)] shrink-0 mt-0.5" />
                               ) : (
                                 <span className="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0 mt-0.5 text-[var(--rok-text-muted)]">
                                   ○
@@ -375,7 +375,7 @@ export const ToolDetailDrawer: React.FC<ToolDetailDrawerProps> = ({
                                         ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
                                         : tc.status === 'failed' || tc.status === 'error'
                                           ? 'bg-[var(--rok-danger)]/15 text-[var(--rok-danger)]'
-                                          : 'bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)]'
+                                          : 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                                     }`}
                                   >
                                     {tc.status}
@@ -554,7 +554,7 @@ export const RunInspectorDrawer: React.FC<RunInspectorDrawerProps> = ({
       >
         <div className="px-4 py-3 border-b border-[var(--rok-border)] bg-[var(--rok-bg-header)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <ListTree className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+            <ListTree className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
             <span className="font-semibold text-[15px] truncate">
               {bi('大纲与运行记录', 'Outline & Run Inspector', lang)}
             </span>
@@ -630,7 +630,7 @@ export const RunInspectorDrawer: React.FC<RunInspectorDrawerProps> = ({
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {isRun ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)]" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-text-primary)]" />
                       ) : hasErr ? (
                         <AlertCircle className="w-3.5 h-3.5 text-[var(--rok-danger)]" />
                       ) : (

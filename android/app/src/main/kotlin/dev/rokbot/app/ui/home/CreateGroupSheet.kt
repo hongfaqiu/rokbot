@@ -432,7 +432,7 @@ fun CreateGroupSheet(
                                     fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center
                                 ),
-                                cursorBrush = SolidColor(colors.blueAccent),
+                                cursorBrush = SolidColor(colors.textPrimary),
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Words,
                                     autoCorrectEnabled = false,
@@ -543,11 +543,11 @@ private fun SelectionDot(selected: Boolean) {
         modifier = Modifier
             .size(24.dp)
             .clip(CircleShape)
-            .background(if (selected) colors.blueAccent else colors.bgSurface2),
+            .background(if (selected) colors.accent else colors.bgSurface2),
         contentAlignment = Alignment.Center
     ) {
         if (selected) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(16.dp))
         }
     }
 }

@@ -724,7 +724,7 @@ private fun EmojiReactionPillBar(
 ) {
     val colors = RokBotPalette
     val botTint = LocalBotTint.current
-    val activeBg = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = 0.16f)
+    val activeBg = if (botTint.enabled) botTint.pale else colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.10f)
 
     Surface(
         shape = CircleShape,
@@ -893,7 +893,7 @@ private fun ActionRow(
     val hoverBg = when {
         !isHovered -> Color.Transparent
         action.destructive -> colors.danger.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
-        else -> colors.blueAccent.copy(alpha = if (colors.isDark) 0.20f else 0.11f)
+        else -> colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
     }
     Row(
         modifier = Modifier
@@ -930,7 +930,7 @@ private fun EmojiGridPickerSheet(
 ) {
     val colors = RokBotPalette
     val botTint = LocalBotTint.current
-    val activeBg = if (botTint.enabled) botTint.pale else colors.blueAccent.copy(alpha = 0.16f)
+    val activeBg = if (botTint.enabled) botTint.pale else colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.10f)
     var searchQuery by remember { mutableStateOf("") }
 
     val filteredCatalog = remember(searchQuery) {
@@ -1026,7 +1026,7 @@ private fun EmojiGridPickerSheet(
                             onValueChange = { searchQuery = it },
                             singleLine = true,
                             textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
-                            cursorBrush = SolidColor(colors.blueAccent),
+                            cursorBrush = SolidColor(colors.textPrimary),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

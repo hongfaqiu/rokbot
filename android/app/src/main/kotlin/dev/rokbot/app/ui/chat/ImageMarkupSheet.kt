@@ -216,8 +216,8 @@ fun ImageMarkupSheet(
                         enabled = sourceBitmap != null && !isLoading && !isExporting,
                         shape = SquircleShape(RokBotRadius.pill),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = sand.blueAccent,
-                            contentColor = Color.White
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF141414)
                         ),
                         modifier = Modifier.pressableScale(enabled = !isExporting),
                         onClick = {
@@ -370,7 +370,7 @@ fun ImageMarkupSheet(
                                         selectedAspect = aspect
                                     },
                                     shape = SquircleShape(RokBotRadius.pill),
-                                    color = if (active) sand.blueAccent else Color(0xFF2B2B30),
+                                    color = if (active) Color.White else Color(0xFF2B2B30),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Box(
@@ -379,7 +379,7 @@ fun ImageMarkupSheet(
                                     ) {
                                         Text(
                                             text = if (isZh) aspect.labelZh else aspect.labelEn,
-                                            color = Color.White,
+                                            color = if (active) Color(0xFF141414) else Color.White,
                                             fontSize = 12.sp,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                                         )

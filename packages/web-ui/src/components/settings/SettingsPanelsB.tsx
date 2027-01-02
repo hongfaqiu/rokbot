@@ -2723,7 +2723,7 @@ export const ComputersSettingsPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => openWorkbenchTab('agy-remote')}
-            className="text-[11.5px] font-semibold text-[var(--rok-blue-accent)] hover:underline cursor-pointer"
+            className="text-[11.5px] font-semibold text-[var(--rok-text-primary)] hover:underline cursor-pointer"
           >
             {bi('打开工作台', 'Open Workbench', lang)}
           </button>
@@ -2767,7 +2767,7 @@ export const ComputersSettingsPanel: React.FC = () => {
                       {m.source === 'tunnel' ? bi('隧道', 'Tunnel', lang) : bi('本地', 'Local', lang)}
                     </span>
                     {typeof m.runningCount === 'number' && m.runningCount > 0 && (
-                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] font-semibold">
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] font-semibold">
                         {bi(`${m.runningCount} 运行中`, `${m.runningCount} running`, lang)}
                       </span>
                     )}
@@ -2821,7 +2821,7 @@ export const ComputersSettingsPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => openWorkbenchTab('coding-workbench')}
-            className="text-[11.5px] font-semibold text-[var(--rok-blue-accent)] hover:underline cursor-pointer"
+            className="text-[11.5px] font-semibold text-[var(--rok-text-primary)] hover:underline cursor-pointer"
           >
             {bi('打开工作台', 'Open Workbench', lang)}
           </button>

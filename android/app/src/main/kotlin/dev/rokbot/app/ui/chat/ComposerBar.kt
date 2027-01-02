@@ -1655,7 +1655,7 @@ fun ComposerBar(
     val haptics = rememberRokBotHaptics()
     val primaryAccent = if (botTint.enabled) botTint.strong else colors.accent
     val primaryAccentInk = if (botTint.enabled) botTint.onSolid else colors.accentText
-    val cursorColor = if (botTint.enabled) botTint.strong else colors.blueAccent
+    val cursorColor = if (botTint.enabled) botTint.strong else colors.textPrimary
 
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     var showAttachSheet by remember { mutableStateOf(false) }
@@ -3609,7 +3609,7 @@ private fun OfflineReconnectBanner(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = tr("诊断", "Diag"),
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
@@ -3963,7 +3963,7 @@ private fun StagedAttachmentCard(
                                 progress = { att.progress.coerceIn(0.05f, 1f) },
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp,
-                                color = colors.blueAccent
+                                color = colors.textPrimary
                             )
                             else -> FileKindIcon(
                                 fileName = att.name,
@@ -4423,10 +4423,10 @@ private fun SuggestionsStripBar(
 
         Surface(
             shape = RoundedCornerShape(RokBotRadius.pill),
-            color = if (isFilled) colors.blueAccent.copy(alpha = 0.14f) else colors.glassSurface,
+            color = if (isFilled) colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f) else colors.glassSurface,
             border = BorderStroke(
                 1.dp,
-                if (isFilled) colors.blueAccent.copy(alpha = 0.6f) else colors.glassStroke
+                if (isFilled) colors.accent.copy(alpha = if (colors.isDark) 0.42f else 0.34f) else colors.glassStroke
             ),
             modifier = Modifier
                 .height(28.dp)
@@ -4468,7 +4468,7 @@ private fun SuggestionsStripBar(
                 Icon(
                     imageVector = leadingIcon,
                     contentDescription = null,
-                    tint = if (isFilled || chip.kind == SuggestionChipKind.PHRASE) colors.blueAccent else colors.textMuted,
+                    tint = if (isFilled || chip.kind == SuggestionChipKind.PHRASE) colors.textPrimary else colors.textMuted,
                     modifier = Modifier.size(13.dp)
                 )
                 Spacer(Modifier.width(4.dp))
@@ -4693,11 +4693,11 @@ private fun SuggestionFullPreviewDialog(
                     Surface(
                         onClick = onDirectSend,
                         shape = RoundedCornerShape(RokBotRadius.pill),
-                        color = colors.blueAccent
+                        color = colors.accent
                     ) {
                         Text(
                             text = tr("立即发送", "Send now"),
-                            color = Color.White,
+                            color = colors.accentText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -5038,7 +5038,7 @@ private fun SuggestionsSelectPopup(
                                 .then(rowSwipeModifier)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isFilled) colors.blueAccent.copy(alpha = 0.12f)
+                                    if (isFilled) colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
                                     else Color.Transparent
                                 )
                                 .clickable(enabled = interactive) { onTap(chip) }
@@ -5057,7 +5057,7 @@ private fun SuggestionsSelectPopup(
                                 imageVector = leadingIcon,
                                 contentDescription = null,
                                 tint = when {
-                                    isFilled || chip.kind == SuggestionChipKind.PHRASE -> colors.blueAccent
+                                    isFilled || chip.kind == SuggestionChipKind.PHRASE -> colors.textPrimary
                                     else -> colors.textMuted
                                 },
                                 modifier = Modifier
@@ -5315,11 +5315,11 @@ private fun MentionSuggestionMenu(
                             Spacer(Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = colors.blueAccent.copy(alpha = 0.14f)
+                                color = colors.bgSurface2
                             ) {
                                 Text(
                                     text = tr("群成员", "Member"),
-                                    color = colors.blueAccent,
+                                    color = colors.textPrimary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)

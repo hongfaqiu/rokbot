@@ -778,7 +778,7 @@ struct HomeView: View {
                             session.isSettingsPresented = true
                         }
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(p.blueAccent)
+                        .foregroundStyle(p.textPrimary)
                         Button(isRetrying ? L10n.t("重连中…", "Retrying…") : L10n.t("重试", "Retry")) {
                             RokBotHaptics.lightClick()
                             session.reconnectNow()
@@ -808,10 +808,10 @@ struct HomeView: View {
                     }
                     .font(.system(size: 13, weight: .bold))
                 }
-                .foregroundStyle(p.blueAccent)
+                .foregroundStyle(p.textPrimary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(p.blueAccent.opacity(0.1))
+                .background(p.bgSurface2)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, 16)
             }
@@ -2010,7 +2010,7 @@ private struct TypingDots: View {
                         ? (idx == 1 ? 0.7 : 0.45)
                         : (0.5 + 0.5 * sin(t * 5.0 - Double(idx) * 0.9))
                     Circle()
-                        .fill(p.blueAccent)
+                        .fill(p.textSecondary)
                         .frame(width: 4.5, height: 4.5)
                         .opacity(0.35 + 0.65 * wave)
                         .scaleEffect(0.82 + 0.30 * wave)
@@ -3155,7 +3155,7 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
             HStack(spacing: 12) {
                 Image(systemName: "clock.arrow.2.circlepath")
                     .font(.system(size: 18))
-                    .foregroundStyle(record.enabled ? p.blueAccent : p.textMuted)
+                    .foregroundStyle(record.enabled ? p.textPrimary : p.textMuted)
                     .frame(width: RokBotSize.listAvatar, height: RokBotSize.listAvatar)
                     .background(p.bgSurface2)
                     .clipShape(Circle())
@@ -3207,7 +3207,7 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
                     } else {
                         Text(L10n.t("搜索更早", "Search older"))
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(p.blueAccent)
+                            .foregroundStyle(p.textPrimary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -3240,7 +3240,7 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(highlightedAttributed(title, query: query, normalColor: p.textPrimary, highlightColor: p.blueAccent))
+                        Text(highlightedAttributed(title, query: query, normalColor: p.textPrimary, highlightColor: p.textPrimary))
                             .font(.system(size: 15, weight: .semibold))
                             .lineLimit(1)
                         Spacer(minLength: 8)
@@ -3285,7 +3285,7 @@ private struct HomeSearchOverlay<AgentMenuContent: View, AgentPreviewContent: Vi
                 } label: {
                     Text(L10n.t("搜索更早消息", "Search older"))
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.blueAccent)
+                        .foregroundStyle(p.textPrimary)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                         .background(p.bgSurface2)
@@ -3516,7 +3516,7 @@ private struct CreateBotSheet: View {
                                      ? L10n.t("收起指令", "Hide instructions")
                                      : L10n.t("自定义指令（可选）", "Instructions (optional)"))
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                             }
                             .buttonStyle(.plain)
                             Spacer()
@@ -3876,7 +3876,7 @@ private struct CreateGroupSheet: View {
                 if step == 1 {
                     Text("\(selectedIds.count)/6")
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(selectedIds.count >= 2 ? p.blueAccent : p.textMuted)
+                        .foregroundStyle(selectedIds.count >= 2 ? p.textPrimary : p.textMuted)
                         .frame(minWidth: RokBotSize.minTouchTarget, minHeight: RokBotSize.minTouchTarget)
                 } else {
                     Color.clear.frame(width: RokBotSize.minTouchTarget, height: RokBotSize.minTouchTarget)
@@ -3949,7 +3949,7 @@ private struct CreateGroupSheet: View {
                                         Spacer()
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                             .font(.system(size: 22))
-                                            .foregroundStyle(selected ? p.blueAccent : p.textMuted.opacity(0.45))
+                                            .foregroundStyle(selected ? p.accent : p.textMuted.opacity(0.45))
                                     }
                                     .padding(.horizontal, 18)
                                     .padding(.vertical, 10)
@@ -4176,7 +4176,7 @@ private struct CreateSectionSheet: View {
                                 }
                                 Spacer()
                                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected ? p.blueAccent : p.textMuted.opacity(0.45))
+                                    .foregroundStyle(selected ? p.accent : p.textMuted.opacity(0.45))
                             }
                         }
                     }
@@ -4260,7 +4260,7 @@ private struct EditSectionBotsSheet: View {
                                     .foregroundStyle(p.textPrimary)
                                 Spacer()
                                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected ? p.blueAccent : p.textMuted.opacity(0.45))
+                                    .foregroundStyle(selected ? p.accent : p.textMuted.opacity(0.45))
                             }
                         }
                     }
@@ -4374,7 +4374,7 @@ private struct HiddenBotsSheet: View {
                                     onUnhide(agent)
                                 }
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(p.blueAccent)
+                                .foregroundStyle(p.textPrimary)
                                 .buttonStyle(.plain)
                             }
                         }
@@ -4459,7 +4459,7 @@ private struct FailedSendsSheet: View {
                                     }
                                 } label: {
                                     Image(systemName: "arrow.clockwise")
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.textPrimary)
                                 }
                                 .buttonStyle(.plain)
 
@@ -4551,7 +4551,7 @@ private struct NotificationsCenterSheet: View {
                         HStack(spacing: 12) {
                             Image(systemName: session.notificationsEnabled ? "bell.fill" : "bell.slash")
                                 .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(session.notificationsEnabled ? p.blueAccent : p.textMuted)
+                                .foregroundStyle(session.notificationsEnabled ? p.textPrimary : p.textMuted)
                                 .frame(width: 28)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(L10n.t("通知", "Notifications"))

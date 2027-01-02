@@ -140,7 +140,7 @@ fun OnboardingOverlay(
                                         .width(if (active) 22.dp else 6.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (active) colors.blueAccent else colors.border
+                                            if (active) colors.accent else colors.border
                                         )
                                 )
                             }
@@ -180,15 +180,15 @@ fun OnboardingOverlay(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
-                                color = colors.blueAccent.copy(alpha = 0.12f),
-                                border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.28f)),
+                                color = colors.bgSurface2,
+                                border = BorderStroke(RokBotSize.border, colors.border),
                                 modifier = Modifier.size(72.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = cur.icon,
                                         contentDescription = null,
-                                        tint = colors.blueAccent,
+                                        tint = colors.textPrimary,
                                         modifier = Modifier.size(34.dp)
                                     )
                                 }
@@ -202,7 +202,7 @@ fun OnboardingOverlay(
                             ) {
                                 Text(
                                     text = tr(cur.badgeZh, cur.badgeEn),
-                                    color = colors.blueAccent,
+                                    color = colors.textPrimary,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)

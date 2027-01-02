@@ -584,7 +584,7 @@ export const HostModelPickerPanel: React.FC<HostModelPickerPanelProps> = ({
                         <span>+ {bi('启用', 'Add', lang)}</span>
                       </span>
                       {m.modality === 'decision' && (
-                        <span className="text-[9.5px] px-1.5 py-[1px] rounded-[6px] font-semibold whitespace-nowrap shrink-0 bg-[#0EA5E9]/12 text-[#0284C7] dark:bg-[#38BDF8]/20 dark:text-[#7DD3FC]">
+                        <span className="text-[9.5px] px-1.5 py-[1px] rounded-[6px] font-semibold whitespace-nowrap shrink-0 bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]">
                           DECISION
                         </span>
                       )}

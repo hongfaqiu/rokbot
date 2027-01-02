@@ -290,7 +290,7 @@ export const VoiceMemoTranscriptModal: React.FC<VoiceMemoTranscriptModalProps> =
             data-testid="voice-memo-transcript-loading"
             className="py-10 flex flex-col items-center justify-center gap-3 text-[var(--rok-text-secondary)]"
           >
-            <Loader2 className="w-6 h-6 animate-spin text-[var(--rok-blue-accent)]" />
+            <Loader2 className="w-6 h-6 animate-spin text-[var(--rok-text-primary)]" />
             <span className="text-[14px]">
               {bi('正在转写语音内容…', 'Transcribing voice memo…', lang)}
             </span>
@@ -570,7 +570,7 @@ export const WaveformScrubBars: React.FC<WaveformBarsProps> = ({
                   ? 'bg-current'
                   : 'bg-current opacity-35'
                 : active
-                  ? 'bg-[var(--rok-blue-accent)]'
+                  ? 'bg-[var(--rok-accent)]'
                   : playing
                     ? 'bg-[var(--rok-text-muted)]/45'
                     : 'bg-[var(--rok-text-muted)]/35'
@@ -2755,7 +2755,7 @@ export const AudioWaveformBubble: React.FC<AudioWaveformBubbleProps> = ({
                 onClick={() => setAutoPlayNext((v) => !v)}
                 className={`h-5 px-2 rounded-full text-[10.5px] font-medium cursor-pointer transition ${
                   autoPlayNext
-                    ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                    ? 'bg-[var(--rok-accent)]/12 text-[var(--rok-text-primary)]'
                     : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
                 }`}
               >

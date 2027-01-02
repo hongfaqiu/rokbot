@@ -99,7 +99,7 @@ fun ThreadsScreen(
                         }
                     }
                 ) {
-                    Text(tr("全部已读", "Mark Seen"), color = colors.blueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("全部已读", "Mark Seen"), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -191,11 +191,11 @@ fun ThreadsScreen(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(RokBotRadius.pill),
-                                                color = colors.blueAccent.copy(alpha = 0.12f)
+                                                color = colors.bgSurface2
                                             ) {
                                                 Text(
                                                     text = tr("${thread.replyCount} 条回复", "${thread.replyCount} replies"),
-                                                    color = colors.blueAccent,
+                                                    color = colors.textPrimary,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)

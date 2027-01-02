@@ -323,7 +323,7 @@ fun VoiceMemoTranscriptSheet(
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = null,
-                    tint = colors.blueAccent,
+                    tint = colors.textPrimary,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -381,7 +381,7 @@ fun VoiceMemoTranscriptSheet(
                         ) {
                             CircularProgressIndicator(
                                 strokeWidth = 2.4.dp,
-                                color = colors.blueAccent,
+                                color = colors.textPrimary,
                                 modifier = Modifier.size(28.dp)
                             )
                             Text(
@@ -414,12 +414,12 @@ fun VoiceMemoTranscriptSheet(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(RokBotRadius.pill),
-                                color = colors.blueAccent.copy(alpha = 0.14f)
+                                color = colors.bgSurface2
                             ) {
                                 Text(
                                     text = if (playbackSnap.isPlaying) tr("实时高亮中 · 点击词句跳转", "Live sync · Tap word to seek")
                                     else tr("已暂停 · 点击词句跳转", "Paused · Tap word to seek"),
-                                    color = colors.blueAccent,
+                                    color = colors.textPrimary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -455,10 +455,10 @@ fun VoiceMemoTranscriptSheet(
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
                                         color = when {
-                                            isCurrent -> colors.blueAccent.copy(alpha = 0.22f)
+                                            isCurrent -> colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
                                             else -> androidx.compose.ui.graphics.Color.Transparent
                                         },
-                                        border = if (isCurrent) BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.45f)) else null,
+                                        border = if (isCurrent) BorderStroke(RokBotSize.border, colors.accent.copy(alpha = 0.35f)) else null,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .clickable {
@@ -470,7 +470,7 @@ fun VoiceMemoTranscriptSheet(
                                         Text(
                                             text = seg.text,
                                             color = when {
-                                                isCurrent -> colors.blueAccent
+                                                isCurrent -> colors.textPrimary
                                                 isSpoken -> colors.textPrimary
                                                 else -> colors.textSecondary
                                             },

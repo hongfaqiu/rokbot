@@ -442,7 +442,7 @@ export const ConnectorAuthModal: React.FC<ConnectorAuthModalProps> = ({
             </div>
           </div>
           {mcpEndpointUrl && (
-            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] shrink-0">
+            <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] shrink-0">
               MCP OAuth
             </span>
           )}
@@ -464,7 +464,7 @@ export const ConnectorAuthModal: React.FC<ConnectorAuthModalProps> = ({
             data-testid="connector-auth-waiting"
             className="p-5 rounded-[16px] bg-[var(--rok-bg-surface-2)]/50 border border-[var(--rok-border-subtle)] text-center space-y-3"
           >
-            <Loader2 className="w-7 h-7 animate-spin mx-auto text-[var(--rok-blue-accent)]" />
+            <Loader2 className="w-7 h-7 animate-spin mx-auto text-[var(--rok-text-primary)]" />
             <div className="space-y-1">
               <div className="text-sm font-semibold">
                 {bi('请在浏览器中完成授权…', 'Waiting for authorization in browser…', lang)}
@@ -528,7 +528,7 @@ export const ConnectorAuthModal: React.FC<ConnectorAuthModalProps> = ({
                 )}
 
                 {composioToolkit && !composioConfigured && (
-                  <div className="p-3 rounded-[14px] bg-[var(--rok-blue-accent)]/8 border border-[var(--rok-blue-accent)]/20 flex items-center justify-between gap-3">
+                  <div className="p-3 rounded-[14px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-[var(--rok-text-primary)]">
                         {bi('想免配置一键授权 Google / 微软 / 250+ 应用？', 'Want zero-setup OAuth for 250+ apps?', lang)}
@@ -548,7 +548,7 @@ export const ConnectorAuthModal: React.FC<ConnectorAuthModalProps> = ({
                           onClose();
                           onOpenGateways();
                         }}
-                        className="h-7 px-3 rounded-full bg-[var(--rok-blue-accent)] text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                        className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold shrink-0 cursor-pointer"
                       >
                         {bi('去配置', 'Setup', lang)}
                       </button>

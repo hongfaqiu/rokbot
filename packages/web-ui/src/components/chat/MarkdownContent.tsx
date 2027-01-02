@@ -1331,11 +1331,11 @@ const CodeBlock: React.FC<{
       >
         <span
           data-testid="code-block-lang-badge"
-          className="text-[11px] font-mono font-semibold text-[var(--rok-text-muted)] max-w-[160px] truncate"
+          className="text-[10.5px] font-mono font-medium text-[var(--rok-text-muted)] max-w-[160px] truncate"
         >
           {meta.badge}
         </span>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             data-testid="code-wrap-toggle"
@@ -1343,13 +1343,13 @@ const CodeBlock: React.FC<{
             onClick={() => setWrapped((v) => !v)}
             title={bi('自动换行', 'Toggle word wrap', lang)}
             aria-label={bi('自动换行', 'Toggle word wrap', lang)}
-            className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+            className={`w-[22px] h-[22px] rounded-[5px] flex items-center justify-center transition cursor-pointer ${
               wrapped
-                ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                ? 'bg-[var(--rok-accent)]/10 text-[var(--rok-text-primary)]'
                 : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
             }`}
           >
-            <WrapText className="w-3.5 h-3.5" />
+            <WrapText className="w-3 h-3" />
           </button>
           <button
             type="button"
@@ -1358,13 +1358,13 @@ const CodeBlock: React.FC<{
             onClick={() => setShowLineNumbers((v) => !v)}
             title={bi('行号', 'Toggle line numbers', lang)}
             aria-label={bi('行号', 'Toggle line numbers', lang)}
-            className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition cursor-pointer ${
+            className={`w-[22px] h-[22px] rounded-[5px] flex items-center justify-center transition cursor-pointer ${
               showLineNumbers
-                ? 'bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)]'
+                ? 'bg-[var(--rok-accent)]/10 text-[var(--rok-text-primary)]'
                 : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
             }`}
           >
-            <ListOrdered className="w-3.5 h-3.5" />
+            <ListOrdered className="w-3 h-3" />
           </button>
           {(normLang === 'html' || normLang === 'svg') && (
             <button
@@ -1382,7 +1382,7 @@ const CodeBlock: React.FC<{
               }
               title={bi('在舞台中预览', 'Preview in Stage', lang)}
               aria-label={bi('预览', 'Preview', lang)}
-              className="h-6 px-2 rounded-[6px] flex items-center gap-1 text-[11px] font-medium text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              className="h-[22px] px-1.5 rounded-[5px] flex items-center gap-1 text-[10.5px] font-medium text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
             >
               <Eye className="w-3 h-3 shrink-0" />
               <span>{bi('预览', 'Preview', lang)}</span>
@@ -1395,9 +1395,9 @@ const CodeBlock: React.FC<{
               onClick={() => onReplyCode(code, meta.badge)}
               title={bi('引用代码', 'Reply to code', lang)}
               aria-label={bi('引用代码', 'Reply to code', lang)}
-              className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              className="w-[22px] h-[22px] rounded-[5px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
             >
-              <Reply className="w-3.5 h-3.5" />
+              <Reply className="w-3 h-3" />
             </button>
           )}
           <button
@@ -1407,7 +1407,7 @@ const CodeBlock: React.FC<{
             onClick={() => void handleCopy()}
             title={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
             aria-label={copied ? bi('已复制', 'Copied', lang) : bi('复制代码', 'Copy code', lang)}
-            className={`h-6 px-2 rounded-[6px] flex items-center gap-1 transition cursor-pointer text-[11px] font-medium ${
+            className={`h-[22px] px-1.5 rounded-[5px] flex items-center gap-1 transition cursor-pointer text-[10.5px] font-medium ${
               copied
                 ? 'bg-[var(--rok-success)]/15 text-[var(--rok-success)]'
                 : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1472,7 +1472,7 @@ const ThinkingAccordion: React.FC<{ text: string; isStreamingOpen: boolean }> = 
         className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] transition cursor-pointer"
       >
         <span className="flex items-center gap-1.5">
-          <Sparkles className={`w-3.5 h-3.5 text-[var(--rok-blue-accent)] ${isStreamingOpen ? 'animate-pulse' : ''}`} />
+          <Sparkles className={`w-3.5 h-3.5 text-[var(--rok-text-primary)] ${isStreamingOpen ? 'animate-pulse' : ''}`} />
           <span>
             {isStreamingOpen ? bi('思考中…', 'Thinking…', lang) : bi('思考过程', 'Thinking', lang)}
           </span>
@@ -2827,7 +2827,7 @@ const MdInput: React.FC<React.InputHTMLAttributes<HTMLInputElement>> = ({
         data-testid="markdown-task-checkbox"
         className={`mt-[3px] inline-flex items-center justify-center w-4 h-4 rounded-[5px] border shrink-0 transition-colors ${
           isChecked
-            ? 'bg-[var(--rok-blue-accent)] border-[var(--rok-blue-accent)] text-white'
+            ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
             : 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-transparent'
         }`}
       >
@@ -3026,7 +3026,7 @@ const MdImgInner: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
         className={
           box
             ? `my-2 block rounded-[12px] overflow-hidden border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 cursor-zoom-in select-none ${
-                menuPos ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+                menuPos ? 'ring-2 ring-[var(--rok-accent)]' : ''
               }`
             : 'my-2 block cursor-zoom-in select-none'
         }
@@ -3064,7 +3064,7 @@ const MdImgInner: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
             box
               ? 'w-full h-full object-contain block pointer-events-none select-none'
               : `max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain block pointer-events-none select-none ${
-                  menuPos ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
+                  menuPos ? 'ring-2 ring-[var(--rok-accent)]' : ''
                 }`
           }
         />

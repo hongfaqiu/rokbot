@@ -1953,7 +1953,7 @@ export const LightboxModal: React.FC = () => {
                     }}
                     className={`relative w-12 h-12 rounded-[8px] overflow-hidden transition shrink-0 cursor-pointer bg-black/[0.06] dark:bg-white/[0.08] ${
                       selectMode && isSelected
-                        ? 'ring-2 ring-[#0A84FF] ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
+                        ? 'ring-2 ring-[var(--rok-accent)] ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
                         : active
                           ? 'ring-2 ring-[#1C1C1E] dark:ring-white ring-offset-2 ring-offset-[#F6F6F8] dark:ring-offset-[#161618] scale-[1.04]'
                           : 'opacity-55 hover:opacity-90'
@@ -1969,7 +1969,7 @@ export const LightboxModal: React.FC = () => {
                         aria-hidden="true"
                         className={`absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center border transition ${
                           isSelected
-                            ? 'bg-[#0A84FF] border-white text-white shadow-xs'
+                            ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)] shadow-xs'
                             : 'bg-black/45 border-white/80 text-transparent'
                         }`}
                       >

@@ -91,7 +91,7 @@ fun SkillChangeDiffView(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.CompareArrows, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "v$fromVersion → v$toVersion",
@@ -253,7 +253,7 @@ fun SkillDetailScreen(
                     )
                 }
                 TextButton(onClick = { showReviewQueue = true }) {
-                    Text(tr("待审队列", "Reviews"), color = colors.blueAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("待审队列", "Reviews"), color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     enabled = name.isNotBlank() && !saving,

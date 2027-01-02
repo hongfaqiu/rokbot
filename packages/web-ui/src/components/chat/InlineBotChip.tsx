@@ -82,7 +82,7 @@ export const InlineEveryoneChip: React.FC<{ inUserBubble?: boolean }> = ({
       className={`inline-flex items-center gap-1 px-1.5 py-[1px] mx-0.5 rounded-full align-baseline text-[13.5px] font-medium ${
         inUserBubble
           ? 'bg-white/16 text-current'
-          : 'bg-[var(--rok-blue-accent)]/10 text-[var(--rok-blue-accent)]'
+          : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
       }`}
     >
       <Users className="w-3.5 h-3.5 shrink-0" />

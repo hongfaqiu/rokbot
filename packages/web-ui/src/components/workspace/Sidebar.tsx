@@ -656,7 +656,7 @@ const SidebarAgentRow: React.FC<SidebarAgentRowProps> = React.memo(({
       {multiSelectMode && (
         <span
           data-testid={`sidebar-batch-checkbox-${agent.id}`}
-          className="shrink-0 text-[var(--rok-blue-accent)]"
+          className="shrink-0 text-[var(--rok-text-primary)]"
         >
           {isBatchSelected ? (
             <CheckSquare className="w-4 h-4" />
@@ -2025,7 +2025,7 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
                   className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
                 >
                   <span className="truncate">{secLabel}</span>
-                  {inSec && <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />}
+                  {inSec && <Check className="w-3.5 h-3.5 text-[var(--rok-text-primary)] shrink-0" />}
                 </button>
               );
             })}
@@ -2052,7 +2052,7 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
                 setMoveGroupOpen(false);
                 openNewSectionModal([targetId]);
               }}
-              className="w-full px-2.5 py-1.5 flex items-center gap-1.5 text-[var(--rok-blue-accent)] font-medium hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+              className="w-full px-2.5 py-1.5 flex items-center gap-1.5 text-[var(--rok-text-primary)] font-medium hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
             >
               <ListPlus className="w-3.5 h-3.5 shrink-0" />
               <span>{bi('新建分组…', 'New Section…', lang)}</span>
@@ -2309,7 +2309,7 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
             value={newSectionName}
             onChange={(e) => setNewSectionName(e.target.value.slice(0, MAX_SECTION_TITLE_LEN))}
             placeholder={bi('例如：研发助手、日常协作', 'e.g. Engineering, Daily Ops', lang)}
-            className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+            className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-text-primary)]/25"
           />
           <div className="mt-1 text-right text-[11px] font-mono text-[var(--rok-text-muted)]">
             {newSectionName.length}/{MAX_SECTION_TITLE_LEN}
@@ -2674,7 +2674,7 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
                           }
                         })();
                       }}
-                      className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)]/70 text-[var(--rok-text-primary)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCw className="w-3 h-3" />
                       <span>{bi('全部重试', 'Retry All', lang)}</span>
@@ -2801,7 +2801,7 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
           aria-label={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
           title={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
           className={`rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer ${
-            filterOpen || sidebarFilter ? 'ring-1 ring-[var(--rok-blue-accent)]' : ''
+            filterOpen || sidebarFilter ? 'ring-1 ring-[var(--rok-accent)]/50' : ''
           }`}
         >
           <Search className="w-4 h-4 text-[var(--rok-text-secondary)]" />
@@ -3133,8 +3133,8 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
                   } ${
                     sectionDropHint && sectionDropHint.id === section.id
                       ? sectionDropHint.pos === 'before'
-                        ? 'before:content-[""] before:absolute before:left-2 before:right-2 before:top-0 before:h-[2px] before:rounded-full before:bg-[var(--rok-blue-accent)]'
-                        : 'after:content-[""] after:absolute after:left-2 after:right-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--rok-blue-accent)]'
+                        ? 'before:content-[""] before:absolute before:left-2 before:right-2 before:top-0 before:h-[2px] before:rounded-full before:bg-[var(--rok-accent)]'
+                        : 'after:content-[""] after:absolute after:left-2 after:right-2 after:bottom-0 after:h-[2px] after:rounded-full after:bg-[var(--rok-accent)]'
                       : ''
                   }`}
                 >
@@ -3173,12 +3173,12 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
                             if (e.key === 'Escape') setEditingSectionId(null);
                           }}
                           autoFocus
-                          className="flex-1 min-w-0 h-6 px-2 rounded-md bg-[var(--rok-bg-card)] border border-[var(--rok-blue-accent)] text-[12px] text-[var(--rok-text-primary)] outline-none"
+                          className="flex-1 min-w-0 h-6 px-2 rounded-md bg-[var(--rok-bg-card)] border border-[var(--rok-accent)]/50 text-[12px] text-[var(--rok-text-primary)] outline-none"
                         />
                         <button
                           type="submit"
                           aria-label={bi('保存', 'Save', lang)}
-                          className="w-5 h-5 rounded hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-blue-accent)] cursor-pointer shrink-0"
+                          className="w-5 h-5 rounded hover:bg-[var(--rok-bg-surface-2)] flex items-center justify-center text-[var(--rok-text-primary)] cursor-pointer shrink-0"
                         >
                           <Check className="w-3 h-3" />
                         </button>
@@ -3341,7 +3341,7 @@ const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) 
                           type="button"
                           data-testid={`sidebar-section-empty-add-${section.id}`}
                           onClick={() => openEditSectionBots(section)}
-                          className="w-full px-3 py-2 text-left text-[11.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-blue-accent)] hover:bg-[var(--rok-bg-surface-2)]/50 rounded-[10px] transition cursor-pointer"
+                          className="w-full px-3 py-2 text-left text-[11.5px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]/50 rounded-[10px] transition cursor-pointer"
                         >
                           {bi('+ 点击添加 Bot 到此分组', '+ Tap to add Bots to section', lang)}
                         </button>

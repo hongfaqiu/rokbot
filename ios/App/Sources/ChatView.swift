@@ -173,7 +173,7 @@ private struct ChatJumpToBottomPill: View {
                         .foregroundStyle(palette.accentText)
                         .padding(.horizontal, 12)
                         .frame(height: 32)
-                        .background(palette.blueAccent)
+                        .background(palette.accent)
                         .clipShape(Capsule())
                         .shadow(color: Color.black.opacity(0.14), radius: 6, y: 2)
                     }
@@ -3001,12 +3001,12 @@ private struct ChatRowSwipeReplyWrapper<Content: View>: View {
                 let progress = min(1.0, max(0.0, (swipeX - 6.0) / 28.0))
                 let reached = swipeX >= 34.0
                 Circle()
-                    .fill(reached ? p.blueAccent : p.bgSurface2)
+                    .fill(reached ? p.accent : p.bgSurface2)
                     .frame(width: 28, height: 28)
                     .overlay(
                         Image(systemName: "arrowshape.turn.up.left.fill")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(reached ? Color.white : p.textSecondary)
+                            .foregroundStyle(reached ? p.accentText : p.textSecondary)
                     )
                     .scaleEffect(reached ? 1.08 : (0.45 + 0.55 * progress))
                     .opacity(progress)
@@ -3184,7 +3184,7 @@ private struct ChatMultiSelectHeaderView: View {
                 vm.selectAllDeletable()
             }
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(p.blueAccent)
+            .foregroundStyle(p.textPrimary)
 
             CircleIconButton(systemName: "trash", accessibilityLabel: L10n.t("删除", "Delete"), tint: p.danger) {
                 controller.presentations.showDeleteConfirm = true
@@ -3466,9 +3466,9 @@ private struct ChatVoiceCallNudgeBannerView: View {
         HStack(spacing: 10) {
             Image(systemName: "phone.wave.2.fill")
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(p.accentText)
                 .frame(width: 28, height: 28)
-                .background(p.blueAccent)
+                .background(p.accent)
                 .clipShape(Circle())
 
             VStack(alignment: .leading, spacing: 1) {
@@ -3494,10 +3494,10 @@ private struct ChatVoiceCallNudgeBannerView: View {
             } label: {
                 Text(L10n.t("加入语音通话", "Join Voice Call"))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(p.accentText)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(p.blueAccent)
+                    .background(p.accent)
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -3521,7 +3521,7 @@ private struct ChatVoiceCallNudgeBannerView: View {
         .background(p.isDark ? Color(rokHex: "#1F1F1F").opacity(0.94) : Color.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(p.blueAccent.opacity(0.32), lineWidth: 1)
+                .stroke(p.border, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
         .animation(.spring(response: 0.34, dampingFraction: 0.82), value: session.activeVoiceCallNudge?.id)
@@ -3755,8 +3755,8 @@ private struct ChatActivityProgressPopoverView: View {
             let insetWellBg = p.bgSurface2.opacity(p.isDark ? 0.52 : 0.70)
             let badgeBg = snapshot.needsAttention
                 ? p.warning.opacity(p.isDark ? 0.22 : 0.14)
-                : p.blueAccent.opacity(p.isDark ? 0.20 : 0.11)
-            let badgeFg = snapshot.needsAttention ? p.warning : p.blueAccent
+                : p.accent.opacity(p.isDark ? 0.16 : 0.08)
+            let badgeFg = snapshot.needsAttention ? p.warning : p.textPrimary
             let badgeLabel: String = {
                 if planAwaitingApproval { return L10n.t("待确认", "Review") }
                 if snapshot.goalStatus == "blocked" { return L10n.t("受阻", "Blocked") }
@@ -3868,10 +3868,10 @@ private struct ChatActivityProgressPopoverView: View {
                             )
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
-                                    LivePulseBeaconView(color: p.blueAccent)
+                                    LivePulseBeaconView(color: p.textPrimary)
                                     Text(L10n.t("主线程", "Main"))
                                         .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(p.blueAccent)
+                                        .foregroundStyle(p.textPrimary)
                                     Text("·")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(p.textMuted)
@@ -3924,7 +3924,7 @@ private struct ChatActivityProgressPopoverView: View {
                                 VStack(spacing: 0) {
                                     ForEach(Array(snapshot.workers.enumerated()), id: \.element.id) { idx, worker in
                                         let isAcp = worker.kind.lowercased() == "acp"
-                                        let dotColor: Color = isAcp ? p.semanticPurple : p.blueAccent
+                                        let dotColor: Color = isAcp ? p.semanticPurple : p.textPrimary
                                         let elapsedText: String? = worker.startedAtMs.flatMap {
                                             $0 > 0 && nowMs >= $0 ? ActivityPopoverSnapshot.formatCompactElapsed(seconds: Int((nowMs - $0) / 1000)) : nil
                                         }
@@ -4012,7 +4012,7 @@ private struct ChatActivityProgressPopoverView: View {
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(spacing: 6) {
-                                                LivePulseBeaconView(color: p.blueAccent)
+                                                LivePulseBeaconView(color: p.textPrimary)
                                                 Image(systemName: "terminal")
                                                     .font(.system(size: 10.5))
                                                     .foregroundStyle(p.textMuted)
@@ -4062,7 +4062,7 @@ private struct ChatActivityProgressPopoverView: View {
 
                         if !hasAnySection {
                             HStack(spacing: 6) {
-                                LivePulseBeaconView(color: p.blueAccent)
+                                LivePulseBeaconView(color: p.textPrimary)
                                 Text(
                                     TaskDescriptionFormatter.humanizeTaskStep(ap?.currentStep ?? ap?.title, isChinese: L10n.isChinese)
                                         ?? L10n.t("正在思考并组织回复…", "Working on it…")
@@ -4163,10 +4163,10 @@ private struct ChatActivityPlanGoalView: View {
                         } label: {
                             Text(L10n.t("批准", "Approve"))
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(p.accentText)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
-                                .background(p.blueAccent, in: Capsule())
+                                .background(p.accent, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .disabled(presentations.activityActionBusy == "plan-approve")
@@ -4212,7 +4212,7 @@ private struct ChatActivityPlanGoalView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "flag.fill")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(p.blueAccent)
+                            .foregroundStyle(p.textPrimary)
                         Text(goalMaxRounds.map { $0 > 0 ? "\(goalObjective ?? L10n.t("长期目标", "Goal"))  \(goalRound)/\($0)" : (goalObjective ?? L10n.t("长期目标", "Goal")) } ?? (goalObjective ?? L10n.t("长期目标", "Goal")))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(p.textPrimary)
@@ -4231,10 +4231,10 @@ private struct ChatActivityPlanGoalView: View {
                         } label: {
                             Text(isGoalActive ? L10n.t("暂停", "Pause") : L10n.t("恢复", "Resume"))
                                 .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(isGoalActive ? p.textPrimary : p.blueAccent)
+                                .foregroundStyle(p.textPrimary)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
-                                .background(isGoalActive ? p.bgCard : p.blueAccent.opacity(0.14), in: Capsule())
+                                .background(isGoalActive ? p.bgCard : p.accent.opacity(p.isDark ? 0.16 : 0.08), in: Capsule())
                                 .overlay(
                                     Capsule()
                                         .stroke(isGoalActive ? p.borderSubtle : Color.clear, lineWidth: 0.6)
@@ -4247,7 +4247,7 @@ private struct ChatActivityPlanGoalView: View {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(p.bgCard)
-                                Capsule().fill(p.blueAccent).frame(width: geo.size.width * ratio)
+                                Capsule().fill(p.accent).frame(width: geo.size.width * ratio)
                             }
                         }
                         .frame(height: 2.5)
@@ -4342,7 +4342,7 @@ private struct ChatTaskProgressCardView: View {
                                 } else if step.isActive {
                                     ProgressView()
                                         .scaleEffect(0.62)
-                                        .tint(p.blueAccent)
+                                        .tint(p.textPrimary)
                                 } else if step.isFailed {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundStyle(p.danger)
@@ -4999,10 +4999,10 @@ private struct ChatMentionPopupView: View {
                             if memberIdSet.contains(candidate.id) {
                                 Text(L10n.t("成员", "Member"))
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(p.blueAccent)
+                                    .foregroundStyle(p.textPrimary)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(p.blueAccent.opacity(0.12))
+                                    .background(p.bgSurface2)
                                     .clipShape(Capsule())
                             }
                             if !candidate.title.isEmpty {
@@ -5129,7 +5129,7 @@ private struct ChatSlashCommandPopupView: View {
                         HStack(spacing: 10) {
                             Text(cmd.command)
                                 .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(PluginVisualHelper.accentColor(session: session, fallback: p.blueAccent))
+                                .foregroundStyle(PluginVisualHelper.accentColor(session: session, fallback: p.textPrimary))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(cmd.title.localized)
                                     .font(.system(size: 14, weight: .medium))
@@ -5174,7 +5174,7 @@ private struct ChatGhostAcceptPillView: View {
                 HStack(spacing: 6) {
                     Text(L10n.t("⇥ 补全", "⇥ Accept"))
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(p.blueAccent)
+                        .foregroundStyle(p.textPrimary)
                     Text(ghost.trimmingCharacters(in: .whitespacesAndNewlines))
                         .font(.system(size: 12))
                         .foregroundStyle(p.textSecondary)
@@ -5182,9 +5182,9 @@ private struct ChatGhostAcceptPillView: View {
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 5)
-                .background(scheme == .dark ? Color(rokHex: "#1E293B") : Color(rokHex: "#EFF6FF"))
+                .background(p.bgSurface2)
                 .clipShape(Capsule())
-                .overlay(Capsule().stroke(p.blueAccent.opacity(0.4), lineWidth: 1))
+                .overlay(Capsule().stroke(p.border, lineWidth: 1))
             }
             .buttonStyle(.plain)
 
@@ -5507,7 +5507,7 @@ private struct ChatSuggestionSelectRowView: View {
                     if let iconName {
                         Image(systemName: iconName)
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle((isFilled || chip.kind == .phrase) ? p.blueAccent : p.textMuted)
+                            .foregroundStyle((isFilled || chip.kind == .phrase) ? p.textPrimary : p.textMuted)
                             .padding(.top, 3)
                     }
                     Text(chip.text)
@@ -5554,7 +5554,7 @@ private struct ChatSuggestionSelectRowView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        .background(isFilled ? p.blueAccent.opacity(0.12) : Color.clear)
+        .background(isFilled ? p.accent.opacity(p.isDark ? 0.16 : 0.10) : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .offset(x: swipeLeftOffsetX)
         .opacity(Double(max(0.35, 1.0 + swipeLeftOffsetX / 52.0)))
@@ -5596,11 +5596,11 @@ private struct ChatSuggestionStripPillView: View {
             if isFilled {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(p.blueAccent)
+                    .foregroundStyle(p.textPrimary)
             } else if chip.kind == .phrase {
                 Image(systemName: "bolt")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(p.blueAccent)
+                    .foregroundStyle(p.textPrimary)
             } else if chip.kind == .ai {
                 Image(systemName: "sparkles")
                     .font(.system(size: 10.5, weight: .medium))
@@ -5614,11 +5614,11 @@ private struct ChatSuggestionStripPillView: View {
         .padding(.horizontal, 11)
         .frame(height: 28)
         .frame(maxWidth: 240, alignment: .leading)
-        .background((isFilled || isPreviewing) ? p.blueAccent.opacity(0.14) : p.bgCard)
+        .background((isFilled || isPreviewing) ? p.accent.opacity(p.isDark ? 0.16 : 0.10) : p.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke((isFilled || isPreviewing) ? p.blueAccent.opacity(0.6) : p.border, lineWidth: RokBotSize.border)
+                .stroke((isFilled || isPreviewing) ? p.accent.opacity(0.35) : p.border, lineWidth: RokBotSize.border)
         )
         .contentShape(Rectangle())
         .onTapGesture {
@@ -5738,10 +5738,10 @@ private struct ChatSuggestionFullPreviewCard: View {
                 } label: {
                     Label(L10n.t("立即发送", "Send now"), systemImage: "arrow.up")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(p.accentText)
                         .padding(.horizontal, 12)
                         .frame(height: 28)
-                        .background(p.blueAccent)
+                        .background(p.accent)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -5945,7 +5945,7 @@ private struct ChatComposerBarView: View {
     var body: some View {
         let ui = controller.ui
         let vm = controller.vm
-        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let accent = botTint.enabled ? botTint.strong : p.textPrimary
         let isDictationActive = vm.audioHelper.isRecording || vm.isTranscribingDictation
 
         VStack(spacing: 6) {
@@ -6565,7 +6565,7 @@ private struct ChatFindBar: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let accent = botTint.enabled ? botTint.strong : p.textPrimary
         let canStep = totalMatches > 0
 
         HStack(spacing: 6) {
@@ -6708,7 +6708,7 @@ private struct FailedSendsBanner: View {
 
             Button(L10n.t("全部重试", "Retry all"), action: onRetryAll)
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(p.blueAccent)
+                .foregroundStyle(p.textPrimary)
                 .buttonStyle(.plain)
 
             Button(L10n.t("丢弃", "Discard"), action: onDiscardAll)
@@ -6769,13 +6769,13 @@ private struct OfflineConnectionBanner: View {
             if let onOpenDiagnostics {
                 Button(L10n.t("诊断", "Diag"), action: onOpenDiagnostics)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                     .buttonStyle(.plain)
             }
             Button(isManualReconnecting ? L10n.t("重连中…", "Retrying…") : L10n.t("重试", "Retry"), action: onRetry)
                 .disabled(isManualReconnecting)
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(isManualReconnecting ? tint.opacity(0.6) : palette.blueAccent)
+                .foregroundStyle(isManualReconnecting ? tint.opacity(0.6) : palette.textPrimary)
                 .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
@@ -6801,11 +6801,11 @@ private struct ReadAloudMiniBar: View {
             if isLoading {
                 ProgressView()
                     .scaleEffect(0.75)
-                    .tint(palette.blueAccent)
+                    .tint(palette.textPrimary)
             } else {
                 Image(systemName: isPlaying ? "speaker.wave.2.fill" : "speaker.wave.2")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
             }
 
             VStack(alignment: .leading, spacing: 1) {
@@ -6813,7 +6813,7 @@ private struct ReadAloudMiniBar: View {
                      ? L10n.t("正在合成语音…", "Synthesizing audio…")
                      : (isPlaying ? L10n.t("正在朗读", "Reading aloud") : L10n.t("已暂停朗读", "Paused")))
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(palette.blueAccent)
+                    .foregroundStyle(palette.textPrimary)
                 if let label, !label.isEmpty {
                     Text(label)
                         .font(.system(size: 12))
@@ -7322,7 +7322,7 @@ private struct FullScreenMessageReaderSheet: View {
                 MarkdownRenderer(
                     text: entry.content ?? "",
                     textColor: p.textPrimary,
-                    accentColor: p.blueAccent,
+                    accentColor: p.textPrimary,
                     surfaceColor: p.bgSurface2,
                     borderColor: p.border,
                     knownBots: knownBots,
@@ -8393,7 +8393,7 @@ private struct TranscriptRowView: View, Equatable {
                 let p = RokBotPalette.forScheme(scheme)
                 Image(systemName: data.isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 22))
-                    .foregroundStyle(deletable ? (data.isSelected ? p.blueAccent : p.textMuted) : p.textMuted.opacity(0.3))
+                    .foregroundStyle(deletable ? (data.isSelected ? p.accent : p.textMuted) : p.textMuted.opacity(0.3))
                     .opacity(deletable ? 1.0 : 0.4)
             }
 
@@ -8937,7 +8937,7 @@ private struct TranscriptRowContentView: View {
         let text = entry.content ?? ""
         let userBg = botTint.enabled ? botTint.strong : p.userBubble
         let userInk = botTint.enabled ? botTint.onSolid : p.userBubbleText
-        let mdAccent = botTint.enabled ? botTint.strong : p.blueAccent
+        let mdAccent = botTint.enabled ? botTint.strong : p.textPrimary
         let imageAtts = entry.attachments.filter { attachmentKindResolved($0) == "image" }
         let nonImageAtts = entry.attachments.filter { attachmentKindResolved($0) != "image" }
         let nonVideoAtts = nonImageAtts.filter { attachmentKindResolved($0) != "video" }
@@ -9150,7 +9150,7 @@ private struct TranscriptRowContentView: View {
                         }
                         if !text.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                assistantProseAndTables(text: text, mdAccent: resolvedAuthorTint?.strong ?? p.blueAccent)
+                                assistantProseAndTables(text: text, mdAccent: resolvedAuthorTint?.strong ?? p.textPrimary)
                             }
                             .background {
                                 if let gestureCoordinator, isMessageLike, !data.hideMediaInPreview {
@@ -9370,7 +9370,7 @@ private struct ReasoningCard: View {
     @State private var pulseActive = false
 
     var body: some View {
-        let accent = botTint.enabled ? botTint.strong : p.blueAccent
+        let accent = botTint.enabled ? botTint.strong : p.textPrimary
         let durLabel = formatReasoningDuration(ms: entry.durationMs)
         VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -10039,7 +10039,7 @@ private struct ApprovalCard: View {
                         triggerDecision("allow-once")
                     }
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(p.blueAccent)
+                    .foregroundStyle(p.textPrimary)
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 10)
@@ -10502,7 +10502,7 @@ private struct InteractiveFormCard: View {
     @State private var validationError: String?
 
     private var accentColor: Color {
-        botTint.enabled ? botTint.strong : p.blueAccent
+        botTint.enabled ? botTint.strong : p.accent
     }
 
     private var onAccentColor: Color {
@@ -11294,7 +11294,7 @@ private struct InteractiveFormCard: View {
                         }
                     }
                     .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(p.blueAccent)
+                    .foregroundStyle(p.textPrimary)
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 10)
@@ -12166,11 +12166,11 @@ private struct AgentCommChip: View {
                         } else {
                             Image(systemName: "person.2.wave.2.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(p.blueAccent)
+                                .foregroundStyle(p.textPrimary)
                         }
                         if isRunning {
                             Circle()
-                                .fill(p.blueAccent)
+                                .fill(p.textPrimary)
                                 .frame(width: 7, height: 7)
                                 .scaleEffect(pulse ? 1.35 : 0.85)
                                 .opacity(pulse ? 0.5 : 1.0)
@@ -12185,7 +12185,7 @@ private struct AgentCommChip: View {
 
                     Text(isRunning ? L10n.t("协作中", "Active") : (entry.subagentStatus ?? L10n.t("已完成", "Done")))
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isRunning ? p.blueAccent : p.textSecondary)
+                        .foregroundStyle(isRunning ? p.textPrimary : p.textSecondary)
 
                     Image(systemName: peerId != nil ? "chevron.right" : "chevron.down")
                         .font(.system(size: 10.5, weight: .semibold))

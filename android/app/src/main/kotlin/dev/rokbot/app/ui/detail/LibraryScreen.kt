@@ -597,7 +597,7 @@ fun LibraryScreen(
                                         Icon(
                                             Icons.Rounded.Dashboard,
                                             contentDescription = null,
-                                            tint = colors.blueAccent,
+                                            tint = colors.textPrimary,
                                             modifier = Modifier.size(22.dp)
                                         )
                                         Spacer(Modifier.width(12.dp))
@@ -674,7 +674,7 @@ fun LibraryScreen(
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(21.dp))
+                                        Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(21.dp))
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(

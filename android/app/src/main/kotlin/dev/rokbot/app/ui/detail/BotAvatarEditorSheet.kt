@@ -703,7 +703,7 @@ fun BotAvatarEditorSheet(
                             ) {
                                 Text(
                                     text = tr("恢复成员拼接头像", "Reset to members' avatars"),
-                                    color = if (hasAnyCustomImage && !isBusy) colors.blueAccent else colors.textMuted,
+                                    color = if (hasAnyCustomImage && !isBusy) colors.textPrimary else colors.textMuted,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -1124,7 +1124,7 @@ private fun BotOrganicAvatarPane(
             ) {
                 Text(
                     text = tr("恢复默认", "Reset to default"),
-                    color = colors.blueAccent,
+                    color = colors.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Normal
                 )

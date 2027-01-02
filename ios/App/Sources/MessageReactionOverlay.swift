@@ -123,8 +123,8 @@ struct ReactionPillsRow: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let activeColor = botTint.enabled ? botTint.strong : p.blueAccent
-        let activeBg = botTint.enabled ? botTint.pale : p.blueAccent.opacity(0.14)
+        let activeColor = botTint.enabled ? botTint.strong : p.textPrimary
+        let activeBg = botTint.enabled ? botTint.pale : p.accent.opacity(p.isDark ? 0.18 : 0.10)
         let hasOverlap = summaries.count > 1
 
         HStack(spacing: hasOverlap ? -8 : 6) {
@@ -645,8 +645,8 @@ struct MessageActionOverlay<Preview: View>: View {
 
     private func reactionBar(palette p: RokBotPalette) -> some View {
         let mine = Set(entry.reactions.filter { $0.value.contains(myReactorId) }.map(\.key))
-        let activeBg = botTint.enabled ? botTint.pale : p.blueAccent.opacity(0.18)
-        let activeStroke = botTint.enabled ? botTint.strong.opacity(0.7) : p.blueAccent.opacity(0.7)
+        let activeBg = botTint.enabled ? botTint.pale : p.accent.opacity(p.isDark ? 0.18 : 0.10)
+        let activeStroke = botTint.enabled ? botTint.strong.opacity(0.7) : p.accent.opacity(0.38)
 
         return HStack(spacing: 4) {
             ForEach(Array(quickLiftReactions.enumerated()), id: \.element) { idx, emoji in
@@ -686,11 +686,11 @@ struct MessageActionOverlay<Preview: View>: View {
             } label: {
                 Image(systemName: "face.smiling")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(isMoreHovered ? p.blueAccent : p.textSecondary)
+                    .foregroundStyle(isMoreHovered ? p.textPrimary : p.textSecondary)
                     .overlay(alignment: .topTrailing) {
                         Image(systemName: "plus")
                             .font(.system(size: 8, weight: .black))
-                            .foregroundStyle(isMoreHovered ? p.blueAccent : p.textSecondary)
+                            .foregroundStyle(isMoreHovered ? p.textPrimary : p.textSecondary)
                             .offset(x: 4, y: -3)
                     }
                     .frame(width: 34, height: 34)
@@ -893,8 +893,8 @@ struct EmojiPickerSheet: View {
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
-        let activeBg = botTint.enabled ? botTint.pale : p.blueAccent.opacity(0.18)
-        let activeStroke = botTint.enabled ? botTint.strong.opacity(0.7) : p.blueAccent.opacity(0.7)
+        let activeBg = botTint.enabled ? botTint.pale : p.accent.opacity(p.isDark ? 0.18 : 0.10)
+        let activeStroke = botTint.enabled ? botTint.strong.opacity(0.7) : p.accent.opacity(0.38)
 
         VStack(spacing: 10) {
             Capsule().fill(p.border).frame(width: 38, height: 4).padding(.top, 8)

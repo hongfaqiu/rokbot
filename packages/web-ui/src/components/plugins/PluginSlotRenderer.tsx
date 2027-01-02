@@ -706,7 +706,7 @@ const PluginWidgetRenderer: React.FC<WidgetRendererProps> = ({
               <div
                 className={`text-[15px] font-bold font-mono mt-0.5 ${
                   item.tone === 'accent'
-                    ? 'text-[var(--rok-blue-accent)]'
+                    ? 'text-[var(--rok-text-primary)]'
                     : item.tone === 'success'
                       ? 'text-[var(--rok-success)]'
                       : item.tone === 'warn'
@@ -770,7 +770,7 @@ const PluginWidgetRenderer: React.FC<WidgetRendererProps> = ({
         </div>
         <div className="h-2 rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden">
           <div
-            className="h-full rounded-full bg-[var(--rok-blue-accent)] transition-all"
+            className="h-full rounded-full bg-[var(--rok-accent)] transition-all"
             style={{ width: `${pct}%` }}
           />
         </div>
@@ -1097,7 +1097,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
                 className="h-7 px-2.5 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/90 hover:bg-[var(--rok-bg-surface-2)] text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition shadow-2xs"
                 title={tI18n(item.title, lang)}
               >
-                <span className="text-[var(--rok-blue-accent)]">{renderSlotIcon(item.icon)}</span>
+                <span className="text-[var(--rok-text-primary)]">{renderSlotIcon(item.icon)}</span>
                 <span>{tI18n(item.badgeText ?? item.title, lang)}</span>
               </button>
               {activeWidget && (
@@ -1131,7 +1131,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
                     : 'h-8 px-3 text-[12px]'
                 } rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/90 hover:bg-[var(--rok-bg-surface-2)] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition shrink-0`}
               >
-                <span className="text-[var(--rok-blue-accent)]">{renderSlotIcon(item.icon)}</span>
+                <span className="text-[var(--rok-text-primary)]">{renderSlotIcon(item.icon)}</span>
                 <span>{tI18n(item.title, lang)}</span>
               </button>
               {activeWidget && (
@@ -1172,7 +1172,7 @@ export const PluginSlotRenderer: React.FC<PluginSlotRendererProps> = ({
           >
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--rok-text-secondary)] min-w-0">
-                <span className="text-[var(--rok-blue-accent)] shrink-0">{renderSlotIcon(item.icon)}</span>
+                <span className="text-[var(--rok-text-primary)] shrink-0">{renderSlotIcon(item.icon)}</span>
                 <span className="truncate">{tI18n(item.title, lang)}</span>
               </div>
               <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] whitespace-nowrap shrink-0">
@@ -1373,7 +1373,7 @@ export const PluginSandboxedDrawer: React.FC = () => {
                   data-testid="plugin-drawer-loading"
                   className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] pointer-events-none"
                 >
-                  <Loader2 className="w-5 h-5 animate-spin text-[var(--rok-blue-accent)]" />
+                  <Loader2 className="w-5 h-5 animate-spin text-[var(--rok-text-primary)]" />
                   <span className="text-[13px] font-medium">
                     {bi('正在连接反重力远程…', 'Connecting to Antigravity Remote…', lang)}
                   </span>

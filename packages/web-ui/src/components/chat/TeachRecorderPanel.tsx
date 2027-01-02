@@ -783,7 +783,7 @@ export const TeachRecorderPanel: React.FC<TeachRecorderPanelProps> = ({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={bi('任务名称（留空自动总结）', 'Task name (auto if blank)', lang)}
-              className="flex-1 min-w-[140px] h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] outline-none focus:ring-1 focus:ring-[var(--rok-blue-accent)]"
+              className="flex-1 min-w-[140px] h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] outline-none focus:ring-1 focus:ring-[var(--rok-text-primary)]/25"
             />
             <button
               type="button"
@@ -860,7 +860,7 @@ export const TeachRecorderPanel: React.FC<TeachRecorderPanelProps> = ({
                   onClick={() => void handlePickElement()}
                   className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <Crosshair className="w-3.5 h-3.5 text-[var(--rok-blue-accent)]" />
+                  <Crosshair className="w-3.5 h-3.5 text-[var(--rok-text-primary)]" />
                   <span>{bi('指点控件', 'Pick', lang)}</span>
                 </button>
               )}
@@ -919,7 +919,7 @@ export const TeachRecorderPanel: React.FC<TeachRecorderPanelProps> = ({
                 data-testid="teach-draft-title-input"
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
-                className="flex-1 h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none focus:ring-1 focus:ring-[var(--rok-blue-accent)]"
+                className="flex-1 h-7 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)] text-[12px] font-medium outline-none focus:ring-1 focus:ring-[var(--rok-text-primary)]/25"
               />
             </div>
             <textarea
@@ -927,7 +927,7 @@ export const TeachRecorderPanel: React.FC<TeachRecorderPanelProps> = ({
               value={draftContent}
               onChange={(e) => setDraftContent(e.target.value)}
               rows={6}
-              className="w-full rounded-xl bg-[var(--rok-bg-surface-2)] p-2.5 text-[12px] font-mono leading-relaxed outline-none focus:ring-1 focus:ring-[var(--rok-blue-accent)] resize-y"
+              className="w-full rounded-xl bg-[var(--rok-bg-surface-2)] p-2.5 text-[12px] font-mono leading-relaxed outline-none focus:ring-1 focus:ring-[var(--rok-text-primary)]/25 resize-y"
             />
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button

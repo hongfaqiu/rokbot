@@ -84,7 +84,7 @@ export const RichDomainCard: React.FC<RichDomainCardProps> = ({
       className="rok-tier-elevated rounded-[18px] p-4 w-full max-w-[380px] text-[var(--rok-text-primary)] space-y-2"
     >
       <div className="flex items-center gap-2">
-        <Sparkles className="w-4 h-4 text-[var(--rok-blue-accent)] shrink-0" />
+        <Sparkles className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
         <div className="text-[13.5px] font-semibold truncate">{title || cardType}</div>
       </div>
       {(subtitle || summary) && (

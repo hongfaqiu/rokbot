@@ -124,7 +124,8 @@ internal fun OpenLinkButton(
             }
         },
         shape = RoundedCornerShape(RokBotRadius.pill),
-        color = colors.blueAccent.copy(alpha = 0.12f),
+        color = colors.bgSurface2,
+        border = BorderStroke(RokBotSize.border, colors.border),
         modifier = modifier
     ) {
         Box(
@@ -133,7 +134,7 @@ internal fun OpenLinkButton(
         ) {
             Text(
                 text = label,
-                color = colors.blueAccent,
+                color = colors.textPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )

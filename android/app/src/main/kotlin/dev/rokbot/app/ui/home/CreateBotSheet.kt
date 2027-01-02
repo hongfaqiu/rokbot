@@ -388,7 +388,7 @@ fun CreateBotSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
                             ),
-                            cursorBrush = SolidColor(colors.blueAccent),
+                            cursorBrush = SolidColor(colors.textPrimary),
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Words,
                                 autoCorrectEnabled = false,

@@ -1955,7 +1955,7 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
                             <span className="px-1.5 py-0 rounded bg-[var(--rok-bg-surface-2)] text-[10px] font-mono text-[var(--rok-text-muted)]">
                               v{pack.version}
                             </span>
-                            <span className="px-1.5 py-0 rounded bg-[var(--rok-blue-accent)]/10 text-[10px] text-[var(--rok-blue-accent)]">
+                            <span className="px-1.5 py-0 rounded bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-primary)]">
                               {pack.source}
                             </span>
                           </div>

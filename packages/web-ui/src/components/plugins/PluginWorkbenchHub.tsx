@@ -417,7 +417,7 @@ const WorkbenchIframePane: React.FC<IframeTabPaneProps> = ({
           {loading && (
             <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--rok-bg-paper)]/85 pointer-events-none">
               <div className="flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]">
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-primary)]" />
                 <span>{bi('正在加载工作台…', 'Loading workbench…', lang)}</span>
               </div>
             </div>
@@ -528,7 +528,7 @@ const WorkbenchPortsGridPane: React.FC<PortsGridPaneProps> = ({
                 key={p.port}
                 type="button"
                 onClick={() => onOpenPort(p)}
-                className="p-4 rounded-[16px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:border-[var(--rok-blue-accent)]/50 text-left transition cursor-pointer flex flex-col gap-1.5"
+                className="p-4 rounded-[16px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:border-[var(--rok-accent)]/40 text-left transition cursor-pointer flex flex-col gap-1.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[15px] font-bold font-mono text-[var(--rok-text-primary)]">
@@ -1003,7 +1003,7 @@ export const PluginWorkbenchHub: React.FC<PluginWorkbenchHubProps> = ({
           >
             {runtimeLoading ? (
               <div className="flex items-center gap-2 text-[13px] text-[var(--rok-text-muted)]">
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-blue-accent)]" />
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--rok-text-primary)]" />
                 <span>{bi('正在加载工作台插件…', 'Loading workbench plugins…', lang)}</span>
               </div>
             ) : (

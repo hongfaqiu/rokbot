@@ -408,7 +408,7 @@ fun FailuresCenterSheet(
                                                 reloadAll()
                                             }
                                         }) {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = tr("重试", "Retry"), tint = colors.blueAccent)
+                                            Icon(Icons.Rounded.Refresh, contentDescription = tr("重试", "Retry"), tint = colors.textPrimary)
                                         }
                                         IconButton(onClick = {
                                             haptics.tick()
@@ -450,7 +450,7 @@ fun HiddenChatsHelpSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(24.dp))
+                Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(24.dp))
                 Text(
                     text = tr("关于已隐藏的 Bot", "About Hidden Bots"),
                     color = colors.textPrimary,

@@ -470,7 +470,7 @@ export const NotificationsDrawer: React.FC = () => {
                                 .catch((e) => fail(e, 'Rerun failed'))
                                 .finally(() => setBusyItemId(null));
                             }}
-                            className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                            className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)]/70 text-[var(--rok-text-primary)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
                           >
                             <RotateCw className="w-3 h-3" />
                             <span>{bi('重跑', 'Rerun', lang)}</span>
@@ -495,7 +495,7 @@ export const NotificationsDrawer: React.FC = () => {
                                   openPluginDeepLink(pluginLink);
                                   setOpen(false);
                                 }}
-                                className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)]/12 hover:bg-[var(--rok-blue-accent)]/20 text-[var(--rok-blue-accent)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                className="h-6 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)]/70 text-[var(--rok-text-primary)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <span>{bi('打开工作台', 'Open', lang)}</span>
                                 <ArrowUpRight className="w-3 h-3" />

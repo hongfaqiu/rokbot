@@ -5313,7 +5313,7 @@ struct LibraryFilePreviewModal: View {
                         .frame(width: 156, height: 156)
                     Image(systemName: isPlayingAudio ? "waveform" : "music.note")
                         .font(.system(size: 46, weight: .semibold))
-                        .foregroundStyle(p.blueAccent)
+                        .foregroundStyle(p.textPrimary)
                 }
 
                 VStack(spacing: 4) {

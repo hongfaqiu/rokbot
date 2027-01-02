@@ -115,7 +115,7 @@ export const NewBotDialog: React.FC = () => {
 
   const labelCls = 'block text-[13px] font-semibold text-[var(--rok-text-secondary)] mb-1.5';
   const inputCls =
-    'w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]';
+    'w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-text-primary)]/25';
 
   return (
     <Modal
@@ -245,7 +245,7 @@ export const NewBotDialog: React.FC = () => {
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={bi('描述这个 Bot 的专长和工作方式…', 'Describe what this Bot specializes in…', lang)}
-            className="w-full p-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)] resize-none"
+            className="w-full p-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-text-primary)]/25 resize-none"
           />
         </div>
 

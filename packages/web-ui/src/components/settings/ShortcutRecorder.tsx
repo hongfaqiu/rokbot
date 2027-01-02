@@ -319,7 +319,7 @@ export const ShortcutRecorder: React.FC<ShortcutRecorderProps> = ({
           }}
           className={`h-8 px-3 rounded-full border text-[12px] font-mono font-medium inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50 ${
             recording
-              ? 'bg-[var(--rok-blue-accent)]/12 border-[var(--rok-blue-accent)] text-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-blue-accent)]/25'
+              ? 'bg-[var(--rok-accent)]/12 border-[var(--rok-accent)]/60 text-[var(--rok-text-primary)] ring-2 ring-[var(--rok-accent)]/20'
               : cleanValue
                 ? 'bg-[var(--rok-bg-card)] border-[var(--rok-border)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
                 : 'bg-[var(--rok-bg-card)] border-dashed border-[var(--rok-border)] text-[var(--rok-text-muted)] font-sans hover:bg-[var(--rok-bg-surface-2)]'

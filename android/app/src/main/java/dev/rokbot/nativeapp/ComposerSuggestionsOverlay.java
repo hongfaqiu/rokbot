@@ -1364,8 +1364,8 @@ final class ComposerSuggestionsOverlay {
 
             GradientDrawable bg = new GradientDrawable();
             if (isPhrase) {
-                bg.setColor(p.dark ? 0xEB1D2B42 : 0xF5EEF5FF);
-                bg.setStroke(Math.max(1, UiChrome.dp(activity, 0.9f)), p.dark ? 0x993B82F6 : 0x661677FF);
+                bg.setColor(p.dark ? 0xEB26262C : 0xF5FFFFFF);
+                bg.setStroke(Math.max(1, UiChrome.dp(activity, 0.9f)), p.border);
             } else {
                 bg.setColor(p.dark ? 0xEB26262C : 0xF5FFFFFF);
                 bg.setStroke(Math.max(1, UiChrome.dp(activity, 0.75f)), p.border);
@@ -1377,7 +1377,7 @@ final class ComposerSuggestionsOverlay {
             View iconView;
             if (isPhrase || "frequent".equals(item.type) || "match".equals(item.type)) {
                 PhraseIconView pv = new PhraseIconView(activity);
-                pv.setStrokeColor(p.blueAccent);
+                pv.setStrokeColor(p.textPrimary);
                 iconView = pv;
             } else {
                 SparkleIconView sv = new SparkleIconView(activity);
@@ -1569,12 +1569,12 @@ final class ComposerSuggestionsOverlay {
             boolean wasEmpty = boundSignature.isEmpty() || getVisibility() != View.VISIBLE;
             boundSignature = sig;
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(p.dark ? 0xEB1D2B42 : 0xF5EEF5FF);
-            bg.setStroke(Math.max(1, UiChrome.dp(activity, 0.9f)), p.dark ? 0x993B82F6 : 0x661677FF);
+            bg.setColor(p.dark ? 0xEB26262C : 0xF5FFFFFF);
+            bg.setStroke(Math.max(1, UiChrome.dp(activity, 0.9f)), p.border);
             bg.setCornerRadius(UiChrome.dp(activity, CHIP_HEIGHT_DP / 2f));
             pill.setBackground(bg);
-            icon.setStrokeColor(p.blueAccent);
-            label.setTextColor(p.blueAccent);
+            icon.setStrokeColor(p.textPrimary);
+            label.setTextColor(p.textPrimary);
             preview.setTextColor(p.textSecondary);
             preview.setText(suffix.trim().isEmpty() ? suffix : suffix.replace('\n', ' '));
             if (wasEmpty && animationsEnabled(activity)) {

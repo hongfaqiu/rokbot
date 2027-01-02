@@ -112,7 +112,7 @@ fun McpAppCard(
 
     RichCardShell(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.Extension, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.Extension, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrBlank()) {

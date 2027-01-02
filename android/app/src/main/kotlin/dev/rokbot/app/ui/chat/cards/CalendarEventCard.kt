@@ -40,7 +40,7 @@ fun CalendarEventCard(
 
     RichCardShell(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.Event, contentDescription = null, tint = colors.blueAccent, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.Event, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, color = colors.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                 if (!calendarName.isNullOrBlank()) {

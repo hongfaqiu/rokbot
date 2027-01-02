@@ -44,7 +44,7 @@ export const ChatFindBar: React.FC<ChatFindBarProps> = ({
       data-testid="chat-find-bar"
       className="rok-findbar-in px-3.5 py-2 border-b border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/95 backdrop-blur-md flex items-center gap-2 z-20"
     >
-      <div className="flex-1 min-w-0 flex items-center gap-2 h-8 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] focus-within:border-[var(--rok-blue-accent)] transition">
+      <div className="flex-1 min-w-0 flex items-center gap-2 h-8 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] focus-within:border-[var(--rok-text-primary)]/40 transition">
         <Search className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
         <input
           ref={inputRef}
