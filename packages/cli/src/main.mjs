@@ -97,7 +97,7 @@ export const MAIN_HELP = `rokbot CLI v${cliVersion()} — RokBot 自部署 CLI�
   restart                   重启 Host 服务
   status [--json]           查看 CLI、Host、Box 与外部 Tailcat 状态
   logs [host|tailcat]       查看日志（支持 -f --tail N）
-  update [all|host|box|cli] 检查或执行 Host / Box 云端更新，并自检 CLI 版本
+  update [all|host|box|cli] [--yes]  默认仅检查；加 --yes 自动更新 Host / Box（CLI 需 npm 手动更新）
 
 配置与管理员：
   admin [status|setup|reset|setup-token] [--help]
@@ -273,7 +273,7 @@ export const LOGS_HELP = `用法：rokbot logs [host|tailcat] [选项]
 
 export const UPDATE_HELP = `用法：rokbot update [all|host|box|cli] [选项]
 
-检查或执行云端 Host / Box 更新，并同步检查 CLI（npm）是否有新版。
+默认仅检查可用更新；传入 --yes 时执行云端 Host / Box 自动更新（CLI 需通过 npm 手动更新）。
 
 参数：
   all                             检查或更新 Host 与 Box，并检查 CLI 版本（默认）
@@ -953,8 +953,18 @@ async function cmdTailcat(argv) {
 const UPDATE_SCOPE_INFO = {
   autoApplicable: ['host', 'box'],
   manualOnly: ['cli'],
-  note: `rokbot update 仅自动更新 Host / Box，CLI 需通过 ${CLI_UPGRADE_HINT} 手动更新`,
+  note: `rokbot update --yes 仅自动更新 Host / Box（默认不带 --yes 仅检查），CLI 需通过 ${CLI_UPGRADE_HINT} 手动更新`,
 };
+
+function resolveApplicableUpdates(target, ov) {
+  const host = (target === 'host' || target === 'all') && Boolean(ov.host?.updateAvailable);
+  const box = (target === 'box' || target === 'all') && Boolean(ov.box?.updateAvailable && ov.box?.canAutoApply);
+  const components = [];
+  if (host) components.push('Host');
+  if (box) components.push('Box');
+  const applyCommand = target === 'all' ? 'rokbot update --yes' : `rokbot update ${target} --yes`;
+  return { host, box, components, applyCommand };
+}
 
 async function cmdUpdate(argv) {
   const target = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'all';
@@ -1033,15 +1043,25 @@ async function cmdUpdate(argv) {
         `更新范围：${UPDATE_SCOPE_INFO.note}`,
       );
       if (ov.host?.updateAvailable && ov.host?.releaseNotes) out('', ov.host.releaseNotes);
+      if (!values.check) {
+        const applicable = resolveApplicableUpdates(target, ov);
+        if (applicable.components.length > 0) {
+          out(
+            '',
+            `[update] 以上仅为检查结果，尚未执行升级；如需应用 ${applicable.components.join(' / ')} 更新，请运行：${applicable.applyCommand}`,
+          );
+        }
+      }
     }
     return 0;
   }
 
+  const applicable = resolveApplicableUpdates(target, ov);
   const results = {};
-  if ((target === 'host' || target === 'all') && ov.host?.updateAvailable) {
+  if (applicable.host) {
     results.host = await client.applyHostUpdate();
   }
-  if ((target === 'box' || target === 'all') && ov.box?.updateAvailable && ov.box?.canAutoApply) {
+  if (applicable.box) {
     results.box = await client.applyBoxUpdate();
   }
   const applied = Object.keys(results);
