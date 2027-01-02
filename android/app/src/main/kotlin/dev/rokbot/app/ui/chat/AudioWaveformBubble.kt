@@ -452,10 +452,12 @@ internal object AudioBubbleCoordinator {
             val nextKey: String? = if (playlistKeys.isNotEmpty() && memoKey in playlistKeys) {
                 val pIdx = playlistKeys.indexOf(memoKey)
                 if (pIdx >= 0 && pIdx + 1 < playlistKeys.size) playlistKeys[pIdx + 1] else null
-            } else {
+            } else if (playlistAgentId == null) {
                 val keys = entries.keys.toList()
                 val idx = keys.indexOf(memoKey)
                 if (idx >= 0 && idx + 1 < keys.size) keys[idx + 1] else null
+            } else {
+                null
             }
             if (nextKey != null) {
                 val registeredNext = entries[nextKey]
@@ -1392,26 +1394,32 @@ internal object VoiceMemoPlaybackEngine {
             val liveAutoPlayActive = allowAutoPlayNewArrivals && wasSeeded
 
             if (!wasSeeded) {
-                // Baseline snapshot before/on first settled window: record all existing memos as known,
-                // drop stale saw-synthesizing markers for already-ready memos (never replay history on re-entry),
-                // and track any still-synthesizing assistant memos so off-screen finalization can auto-play.
+                // Anchor baseline cleanly on the first settled window so stale pre-seed frames
+                // (e.g., before openChat settles) never poison known identities, tail, or high-water seq.
+                if (allowAutoPlayNewArrivals) {
+                    known.clear()
+                    if (sources.isNotEmpty()) {
+                        lastKnownTailIdentityByAgent[agentId] = sources.last().stableIdentityKey
+                    } else {
+                        lastKnownTailIdentityByAgent.remove(agentId)
+                    }
+                    if (effectiveHighWaterSeq > 0L) {
+                        seededHighWaterSeqByAgent[agentId] = effectiveHighWaterSeq
+                    } else {
+                        seededHighWaterSeqByAgent.remove(agentId)
+                    }
+                    seededPlaylistAgents.add(agentId)
+                }
                 sources.forEach { src ->
                     val idKey = src.stableIdentityKey
-                    known.add(idKey)
+                    if (allowAutoPlayNewArrivals) {
+                        known.add(idKey)
+                    }
                     if (src.hasAudioSource) {
                         sawSynthesizingKeys.remove(idKey)
                     } else if (!src.isUser && src.isSynthesizing) {
                         sawSynthesizingKeys.add(idKey)
                     }
-                }
-                if (sources.isNotEmpty()) {
-                    lastKnownTailIdentityByAgent[agentId] = sources.last().stableIdentityKey
-                }
-                if (effectiveHighWaterSeq > prevHighWaterSeq) {
-                    seededHighWaterSeqByAgent[agentId] = effectiveHighWaterSeq
-                }
-                if (allowAutoPlayNewArrivals) {
-                    seededPlaylistAgents.add(agentId)
                 }
             } else if (!allowAutoPlayNewArrivals) {
                 // Already seeded, temporarily paused (e.g., loading older history pages):
