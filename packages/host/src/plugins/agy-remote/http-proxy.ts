@@ -11,7 +11,13 @@ import {
 } from './constants.js';
 import { invalidateAgyUpstreamCache, resolveAgyTarget } from './discovery.js';
 import { renderAgyOfflineHtml, rewriteAgyHtml, rewriteManifestJson } from './pages.js';
-import { getMachineCookie, getMachineFromReferer, rewriteHeaderUrl, stripTicketFromPath } from './proxy-request.js';
+import {
+  getMachineCookie,
+  getMachineFromReferer,
+  rewriteHeaderUrl,
+  sanitizeAgyUpstreamHeaders,
+  stripTicketFromPath,
+} from './proxy-request.js';
 import { checkAgyAuth, SESSION_TTL_MS, type AgyRemoteHttpDeps } from './session.js';
 
 export const MAX_AGY_BUFFERED_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -229,8 +235,7 @@ export async function handleAgyRemoteHttp(
     }
     const fwdHeaders: Record<string, string | string[] | undefined> = { ...req.headers };
     if (isLikelyRewrite) fwdHeaders['accept-encoding'] = 'identity';
-    delete fwdHeaders['authorization'];
-    delete fwdHeaders['cookie'];
+    sanitizeAgyUpstreamHeaders(fwdHeaders);
     delete fwdHeaders['x-forwarded-host'];
     delete fwdHeaders['x-forwarded-proto'];
     delete fwdHeaders['connection'];
@@ -359,8 +364,7 @@ export async function handleAgyRemoteHttp(
   if (isLikelyRewrite) {
     forwardHeaders['accept-encoding'] = 'identity';
   }
-  delete forwardHeaders['authorization'];
-  delete forwardHeaders['cookie'];
+  sanitizeAgyUpstreamHeaders(forwardHeaders);
   delete forwardHeaders['x-forwarded-host'];
   delete forwardHeaders['x-forwarded-proto'];
 

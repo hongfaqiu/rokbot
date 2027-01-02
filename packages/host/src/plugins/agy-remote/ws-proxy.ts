@@ -6,7 +6,13 @@ import type { AuthContext } from '../../auth/service.js';
 import { validateSameOriginCookieRequest } from '../../util/http.js';
 import { AGY_REMOTE_MOUNT_PREFIX, AGY_REMOTE_PLUGIN_ID } from './constants.js';
 import { invalidateAgyUpstreamCache, resolveAgyTarget } from './discovery.js';
-import { getMachineCookie, getMachineFromReferer, rewriteHeaderUrl, stripTicketFromPath } from './proxy-request.js';
+import {
+  getMachineCookie,
+  getMachineFromReferer,
+  rewriteHeaderUrl,
+  sanitizeAgyUpstreamHeaders,
+  stripTicketFromPath,
+} from './proxy-request.js';
 import { checkAgyAuth, type AgyRemoteHttpDeps } from './session.js';
 
 export async function handleAgyRemoteUpgrade(
@@ -97,8 +103,7 @@ export async function handleAgyRemoteUpgrade(
     if (typeof req.headers.referer === 'string') {
       headers.referer = rewriteHeaderUrl(req.headers.referer, upstreamUrl);
     }
-    delete headers['authorization'];
-    delete headers['cookie'];
+    sanitizeAgyUpstreamHeaders(headers);
     let raw = `${req.method || 'GET'} ${upstreamPath} HTTP/1.1\r\n`;
     for (const [k, v] of Object.entries(headers)) {
       if (v === undefined) continue;

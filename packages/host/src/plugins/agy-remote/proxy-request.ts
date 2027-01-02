@@ -1,4 +1,8 @@
-import { AGY_REMOTE_MOUNT_PREFIX } from './constants.js';
+import {
+  AGY_REMOTE_MACHINE_COOKIE,
+  AGY_REMOTE_MOUNT_PREFIX,
+  AGY_REMOTE_SESSION_COOKIE,
+} from './constants.js';
 
 export function getMachineFromReferer(refererHeader: string | string[] | undefined): string | null {
   const raw = Array.isArray(refererHeader) ? refererHeader[0] : refererHeader;
@@ -56,4 +60,41 @@ export function rewriteHeaderUrl(raw: string | undefined, upstreamUrl: string): 
   } catch {
     return upstreamUrl;
   }
+}
+
+const ROKBOT_OWNED_COOKIE_NAMES = new Set([AGY_REMOTE_SESSION_COOKIE, AGY_REMOTE_MACHINE_COOKIE]);
+
+/** Keep upstream Antigravity cookies, but never forward RokBot's own credentials. */
+export function filterAgyUpstreamCookie(
+  cookieHeader: string | string[] | undefined,
+): string | undefined {
+  const raw = Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader;
+  if (!raw) return undefined;
+  const kept = raw
+    .split(';')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .filter((part) => {
+      const eq = part.indexOf('=');
+      const name = (eq >= 0 ? part.slice(0, eq) : part).trim().toLowerCase();
+      return !name.startsWith('rokbot_') && !ROKBOT_OWNED_COOKIE_NAMES.has(name);
+    });
+  return kept.length > 0 ? kept.join('; ') : undefined;
+}
+
+/** Strip RokBot credentials while preserving the upstream Antigravity session. */
+export function sanitizeAgyUpstreamHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): Record<string, string | string[] | undefined> {
+  for (const key of Object.keys(headers)) {
+    const lower = key.toLowerCase();
+    if (lower === 'authorization') {
+      Reflect.deleteProperty(headers, key);
+    } else if (lower === 'cookie') {
+      const filtered = filterAgyUpstreamCookie(headers[key]);
+      if (filtered) headers[key] = filtered;
+      else Reflect.deleteProperty(headers, key);
+    }
+  }
+  return headers;
 }

@@ -9,6 +9,7 @@ import readline from 'node:readline';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { AuthContext } from '../auth/service.js';
+import { sanitizeAgyUpstreamHeaders } from './agy-remote/proxy-request.js';
 
 export interface AgyTailcatRelayConfig {
   relay?: string;
@@ -756,11 +757,9 @@ export class AgyTunnelHub {
       };
 
       const cleanHeaders: Record<string, string | string[]> = {};
-      for (const [k, v] of Object.entries(req.headers)) {
+      for (const [k, v] of Object.entries(sanitizeAgyUpstreamHeaders({ ...req.headers }))) {
         if (v === undefined) continue;
-        const lower = k.toLowerCase();
-        if (lower === 'cookie' || lower === 'authorization') continue;
-        cleanHeaders[lower] = v;
+        cleanHeaders[k.toLowerCase()] = v;
       }
       sendJsonFrame(session.ws, {
         type: 'ws_open',
