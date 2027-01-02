@@ -42,8 +42,6 @@ function startMockOpenAi() {
   });
 }
 
-const cleanups2: Array<() => Promise<void> | void> = [];
-
 async function bootServer(opts: { mockUrl: string }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-wake-suppress-'));
   const server = createHostServer({
@@ -127,7 +125,7 @@ describe('worker wake suppression vs. a parent reply that started before the wor
     const wake = vi.fn();
     (server.kernel.workerCompletion as unknown as { deps: { runHiddenTurn: unknown } }).deps.runHiddenTurn = wake;
     const planB = vi.spyOn(server.kernel.memoryExtractor, 'noteWorkerSettled');
-    const suppress = vi.spyOn(server.db, 'hasRecentSubstantiveBotReplyForWorker');
+    const suppressSpy = vi.spyOn(server.db, 'hasRecentSubstantiveBotReplyForWorker');
 
     server.kernel.workerCompletion.settle(
       {
@@ -148,6 +146,8 @@ describe('worker wake suppression vs. a parent reply that started before the wor
     await server.kernel.drainAgent('main');
     await new Promise((r) => setTimeout(r, 300));
 
+    expect(suppressSpy).toHaveBeenCalledTimes(1);
+    expect(suppressSpy).toHaveReturnedWith(true);
     // The parent already answered at length; it must not be woken again.
     expect(wake).not.toHaveBeenCalled();
     // Quiet done + suppressed wake -> Plan B records the worker summary instead.
@@ -227,5 +227,215 @@ describe('worker wake suppression vs. a parent reply that started before the wor
     );
     await server.kernel.drainAgent('main');
     await vi.waitFor(() => expect(wake).toHaveBeenCalled(), { timeout: 2000 });
+  });
+
+  it('a >=160-char progress-only reply before dispatch does NOT suppress the wake', async () => {
+    const mock = await startMockOpenAi();
+    cleanups.push(() => mock.close());
+    const server = await bootServer({ mockUrl: mock.url });
+    const t0 = Date.now();
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'user-progress',
+      role: 'user',
+      content: 'Run full diagnostics.',
+      timestampMs: t0 - 3000,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'reply-progress',
+      streaming: false,
+      reason: 'progress',
+      message: { type: 'text', content: LONG_REPLY },
+      timestampMs: t0 - 2000,
+    });
+    const startedAtMs = t0 - 1000;
+    server.db.upsertSubagentSession({
+      id: 'sub-progress',
+      parentAgentId: 'main',
+      conversationAgentId: 'main',
+      subagentType: 'generalPurpose',
+      prompt: 'Run diagnostics',
+      status: 'done',
+      messagesJson: '[]',
+      result: 'x',
+      stepsCompleted: 1,
+      tokensUsed: 0,
+      background: true,
+      startedAtMs,
+      requireParentReport: true,
+    } as never);
+    const wake = vi.fn();
+    (server.kernel.workerCompletion as unknown as { deps: { runHiddenTurn: unknown } }).deps.runHiddenTurn = wake;
+    server.kernel.workerCompletion.settle(
+      {
+        id: 'sub-progress', parentAgentId: 'main', conversationAgentId: 'main', subagentType: 'generalPurpose',
+        prompt: 'Run diagnostics', status: 'done', startedAtMs, endedAtMs: t0, stepsCompleted: 1, background: true, requireParentReport: true,
+      } as never,
+      { status: 'done', result: '<<STATUS: done>> diagnostics complete', stepsCompleted: 1 },
+    );
+    await server.kernel.drainAgent('main');
+    await vi.waitFor(() => expect(wake).toHaveBeenCalled(), { timeout: 2000 });
+  });
+
+  it('a failed or need_decision worker still wakes even when a >=160-char parent reply started before dispatch', async () => {
+    const mock = await startMockOpenAi();
+    cleanups.push(() => mock.close());
+    const server = await bootServer({ mockUrl: mock.url });
+    const t0 = Date.now();
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'user-fail',
+      role: 'user',
+      content: 'Deploy the config change.',
+      timestampMs: t0 - 3000,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'reply-fail-long',
+      streaming: false,
+      message: { type: 'text', content: LONG_REPLY },
+      timestampMs: t0 - 2000,
+    });
+    const startedAtMs = t0 - 1000;
+    const wake = vi.fn();
+    (server.kernel.workerCompletion as unknown as { deps: { runHiddenTurn: unknown } }).deps.runHiddenTurn = wake;
+
+    server.db.upsertSubagentSession({
+      id: 'sub-failed',
+      parentAgentId: 'main',
+      conversationAgentId: 'main',
+      subagentType: 'generalPurpose',
+      prompt: 'Deploy config',
+      status: 'error',
+      messagesJson: '[]',
+      result: '',
+      error: 'permission denied',
+      stepsCompleted: 1,
+      tokensUsed: 0,
+      background: true,
+      startedAtMs,
+      requireParentReport: true,
+    } as never);
+    server.kernel.workerCompletion.settle(
+      {
+        id: 'sub-failed', parentAgentId: 'main', conversationAgentId: 'main', subagentType: 'generalPurpose',
+        prompt: 'Deploy config', status: 'error', startedAtMs, endedAtMs: t0, stepsCompleted: 1, background: true, requireParentReport: true,
+      } as never,
+      { status: 'error', result: '', error: 'permission denied', stepsCompleted: 1 },
+    );
+    await server.kernel.drainAgent('main');
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+    server.db.upsertSubagentSession({
+      id: 'sub-decision',
+      parentAgentId: 'main',
+      conversationAgentId: 'main',
+      subagentType: 'generalPurpose',
+      prompt: 'Confirm overwrite',
+      status: 'done',
+      messagesJson: '[]',
+      result: '<<STATUS: need_decision>> Overwrite existing file?',
+      stepsCompleted: 1,
+      tokensUsed: 0,
+      background: true,
+      startedAtMs,
+      requireParentReport: true,
+    } as never);
+    server.kernel.workerCompletion.settle(
+      {
+        id: 'sub-decision', parentAgentId: 'main', conversationAgentId: 'main', subagentType: 'generalPurpose',
+        prompt: 'Confirm overwrite', status: 'done', startedAtMs, endedAtMs: t0, stepsCompleted: 1, background: true, requireParentReport: true,
+      } as never,
+      { status: 'done', result: '<<STATUS: need_decision>> Overwrite existing file?', stepsCompleted: 1 },
+    );
+    await server.kernel.drainAgent('main');
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2), { timeout: 2000 });
+  });
+
+  it('does NOT suppress a new user-attachment turn or same-ms user turn using an earlier turn reply, and ignores off-chat voice messages when anchoring', async () => {
+    const mock = await startMockOpenAi();
+    cleanups.push(() => mock.close());
+    const server = await bootServer({ mockUrl: mock.url });
+    const t0 = Date.now();
+
+    // Turn 1: user message + substantive reply
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'u-turn1',
+      role: 'user',
+      content: 'First request',
+      timestampMs: t0 - 6000,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'r-turn1',
+      streaming: false,
+      message: { type: 'text', content: LONG_REPLY },
+      timestampMs: t0 - 5000,
+    });
+    // Turn 2: attachment-only user entry before dispatch (must NOT be suppressed by r-turn1)
+    server.db.appendTranscriptEntry('main', {
+      kind: 'user-attachment',
+      id: 'att-turn2',
+      file_path: '/tmp/screenshot.png',
+      file_name: 'screenshot.png',
+      timestampMs: t0 - 4000,
+    });
+    expect(
+      server.db.hasRecentSubstantiveBotReplyForWorker('main', {
+        startedAtMs: t0 - 3500,
+      }),
+    ).toBe(false);
+
+    // Same-ms boundary: earlier reply and new user message share timestampMs === startedAtMs
+    server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'r-same-ms',
+      streaming: false,
+      message: { type: 'text', content: LONG_REPLY },
+      timestampMs: t0 - 3000,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'u-same-ms',
+      role: 'user',
+      content: 'Follow-up in same ms',
+      timestampMs: t0 - 3000,
+    });
+    expect(
+      server.db.hasRecentSubstantiveBotReplyForWorker('main', {
+        startedAtMs: t0 - 3000,
+      }),
+    ).toBe(false);
+
+    // Off-chat voice entry between chat reply start and worker dispatch must NOT break anchoring
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'u-turn3',
+      role: 'user',
+      content: 'Third request',
+      timestampMs: t0 - 2500,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'r-turn3',
+      streaming: false,
+      message: { type: 'text', content: LONG_REPLY },
+      timestampMs: t0 - 2000,
+    });
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'u-voice-offchat',
+      role: 'user',
+      channel: 'voice:call-1',
+      content: 'voice side remark',
+      timestampMs: t0 - 1500,
+    });
+    expect(
+      server.db.hasRecentSubstantiveBotReplyForWorker('main', {
+        startedAtMs: t0 - 1000,
+      }),
+    ).toBe(true);
   });
 });
