@@ -943,7 +943,18 @@ export class MemoryExtractionController {
     let timedOut = false;
     const isExpectedAbort = () => Boolean(opts.signal?.aborted || (ac.signal.aborted && !timedOut));
 
-    let promise: Promise<MemoryExtractResult> | undefined;
+    // Register the in-flight slot BEFORE `run()` starts. `run()` can return before its first
+    // `await` (sync gates: `no_new_messages` / `noise_gate`), and the old `promise = run();
+    // map.set(key, promise)` ordering left `promise === undefined` inside `run()`'s `finally`,
+    // so the identity-guarded delete never ran and an already-settled promise stayed in the map
+    // forever: the key looked `in_flight` for the rest of the process lifetime and every waiter
+    // awaiting it spun the microtask queue until the host stopped responding (#822).
+    let resolveTracked!: (value: MemoryExtractResult) => void;
+    let rejectTracked!: (reason: unknown) => void;
+    const tracked = new Promise<MemoryExtractResult>((resolve, reject) => {
+      resolveTracked = resolve;
+      rejectTracked = reject;
+    });
     const run = async (): Promise<MemoryExtractResult> => {
       try {
         const cursor = this.deps.db.getMemoryExtractionCursor(extractKey);
@@ -1165,15 +1176,15 @@ export class MemoryExtractionController {
         return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: msg };
       } finally {
         untrack();
-        if (promise !== undefined && this.inFlightExtract.get(extractKey) === promise) {
+        if (this.inFlightExtract.get(extractKey) === tracked) {
           this.inFlightExtract.delete(extractKey);
         }
       }
     };
 
-    promise = run();
-    this.inFlightExtract.set(extractKey, promise);
-    return promise;
+    this.inFlightExtract.set(extractKey, tracked);
+    run().then(resolveTracked, rejectTracked);
+    return tracked;
   }
 
   /**
@@ -1230,7 +1241,14 @@ export class MemoryExtractionController {
     let timedOut = false;
     const isExpectedAbort = () => Boolean(params.signal?.aborted || (ac.signal.aborted && !timedOut));
 
-    let promise: Promise<MemoryExtractResult> | undefined;
+    // Same ordering fix as `extractIncrementalForAgent` (#822): register the slot before `run()`
+    // so a sync-returning `run()` (e.g. `noise_gate`) cannot leave a settled promise in the map.
+    let resolveTracked!: (value: MemoryExtractResult) => void;
+    let rejectTracked!: (reason: unknown) => void;
+    const tracked = new Promise<MemoryExtractResult>((resolve, reject) => {
+      resolveTracked = resolve;
+      rejectTracked = reject;
+    });
     const run = async (): Promise<MemoryExtractResult> => {
       try {
         if (prevQueue) {
@@ -1414,15 +1432,15 @@ export class MemoryExtractionController {
         return { ok: false, added: 0, superseded: 0, reinforced: 0, archived: 0, skippedReason: msg };
       } finally {
         untrack();
-        if (promise !== undefined && this.inFlightWorkerExtract.get(params.agentId) === promise) {
+        if (this.inFlightWorkerExtract.get(params.agentId) === tracked) {
           this.inFlightWorkerExtract.delete(params.agentId);
         }
       }
     };
 
-    promise = run();
-    this.inFlightWorkerExtract.set(params.agentId, promise);
-    return promise;
+    this.inFlightWorkerExtract.set(params.agentId, tracked);
+    run().then(resolveTracked, rejectTracked);
+    return tracked;
   }
 
   async flushBeforeCompaction(
