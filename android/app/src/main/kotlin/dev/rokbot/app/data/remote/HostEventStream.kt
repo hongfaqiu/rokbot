@@ -10,10 +10,12 @@ import dev.rokbot.app.CoilImageAuthPolicy
 import dev.rokbot.app.data.model.BoxDiskPressure
 import dev.rokbot.app.data.model.NotificationItem
 import dev.rokbot.nativeapp.Storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -249,6 +251,15 @@ class HostEventStream(
         _connectionState.value = StreamConnectionState.DISCONNECTED
     }
 
+    internal suspend fun stopAndAwait() {
+        stop()
+        val jobs = listOfNotNull(mainJob, notifJob)
+        mainJob = null
+        notifJob = null
+        jobs.forEach { it.cancelAndJoin() }
+        scope.coroutineContext[Job]?.children?.toList()?.forEach { it.cancelAndJoin() }
+    }
+
     private fun evictConnectionPoolsAsync() {
         scope.launch(Dispatchers.IO) {
             runCatching { sseClient.connectionPool.evictAll() }
@@ -393,7 +404,7 @@ class HostEventStream(
             val shouldForce = forceGatewayRefresh
             forceGatewayRefresh = false
             val gateway = resolveGatewayUrl(shouldForce)?.trimEnd('/')
-            if (!isForeground || !started) {
+            if (!isForeground || !started || authExpiredState.value) {
                 attempt = 0
                 continue
             }
@@ -414,6 +425,10 @@ class HostEventStream(
             }
             lastEventsGatewayOrigin = gateway
 
+            if (authExpiredState.value || !isForeground || !started) {
+                attempt = 0
+                continue
+            }
             _connectionState.value = if (shouldEmitReconnectingState(attempt)) {
                 StreamConnectionState.RECONNECTING
             } else {
@@ -509,6 +524,8 @@ class HostEventStream(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 streamFailed = true
             } finally {
@@ -592,7 +609,7 @@ class HostEventStream(
             val shouldForce = notifForceRefresh
             notifForceRefresh = false
             val gateway = resolveGatewayUrl(shouldForce)?.trimEnd('/')
-            if (!isForeground || !started) {
+            if (!isForeground || !started || authExpiredState.value) {
                 attempt = 0
                 continue
             }
@@ -685,6 +702,8 @@ class HostEventStream(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 notifForceRefresh = true
                 // Reconnect with backoff
