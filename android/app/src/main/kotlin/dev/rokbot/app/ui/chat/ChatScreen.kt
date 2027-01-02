@@ -9480,6 +9480,7 @@ private fun TranscriptEntryRowWrapper(
     }
     val mediaTargets = remember { mutableMapOf<String, RegisteredMediaTarget>() }
     val captionTargets = remember { mutableMapOf<String, RegisteredCaptionTarget>() }
+    val rowLongPressState = remember { RowLongPressActiveState() }
     val hasCombinedTextAndMedia = remember(item) {
         val b = item as? NormalizedChatItem.MessageBubble
         if (b == null) false
@@ -9490,7 +9491,7 @@ private fun TranscriptEntryRowWrapper(
         }
     }
     val hasCaptionOverlay = liftedMediaKey?.startsWith("caption|") == true
-    val isWholeRowLifted = isLifted && !hasCombinedTextAndMedia && !hasCaptionOverlay
+    val isWholeRowLifted = isLifted && !hasCombinedTextAndMedia && liftedMediaKey == null
     val isTextLifted = isLifted && hasCombinedTextAndMedia && liftedMediaKey == null && !hasCaptionOverlay
     var lastTapUpTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapUpPos by remember { mutableStateOf(Offset.Zero) }
@@ -9748,6 +9749,7 @@ private fun TranscriptEntryRowWrapper(
                                 awaitEachGesture {
                                     var downConsumedByChild = false
                                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    rowLongPressState.active = false
                                     val downPos = down.position
                                     val downScrollAnchor = latestListScrollAnchor()
                                     val startedWhileScrolling = latestIsListScrolling()
@@ -9831,6 +9833,7 @@ private fun TranscriptEntryRowWrapper(
                                                     ?: coordsHolder.bubble?.takeIf { it.isAttached }
                                                     ?: coordsHolder.content?.takeIf { it.isAttached }
                                                 if (coords != null) {
+                                                    rowLongPressState.active = true
                                                     longPressFired = true
                                                     RokBotHaptics.longPressTrigger(view)
                                                     val pos = coords.positionInWindow()
@@ -9857,7 +9860,9 @@ private fun TranscriptEntryRowWrapper(
                                     } else null
                                     try {
                                         while (true) {
-                                            val event = awaitPointerEvent(PointerEventPass.Final)
+                                            val event = awaitPointerEvent(
+                                                if (longPressFired) PointerEventPass.Initial else PointerEventPass.Final
+                                            )
                                             if (longPressFired) {
                                                 event.changes.forEach { it.consume() }
                                                 val ch = event.changes.firstOrNull { it.id == down.id }
@@ -9944,6 +9949,7 @@ private fun TranscriptEntryRowWrapper(
                                     } finally {
                                         holdJob?.cancel()
                                         pressed = false
+                                        rowLongPressState.active = false
                                         if (longPressFired && liftBridge?.isTracking == true) {
                                             liftBridge.finishTracking(null)
                                         }
@@ -9978,7 +9984,8 @@ private fun TranscriptEntryRowWrapper(
                 CompositionLocalProvider(
                     LocalMediaTargetRegistry provides mediaTargets,
                     LocalCaptionTargetRegistry provides captionTargets,
-                    LocalLiftedMediaKey provides liftedMediaKey
+                    LocalLiftedMediaKey provides liftedMediaKey,
+                    LocalRowLongPressActiveState provides rowLongPressState
                 ) {
                     TranscriptItemBody(
                         item = item,

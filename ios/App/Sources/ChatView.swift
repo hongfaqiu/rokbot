@@ -3061,6 +3061,8 @@ private struct ChatSingleTranscriptRowView: View {
         let isGroup = input.agentSnapshot?.isGroup ?? false
         let activeMatch = ui.showFindBar ? controller.activeFindMatch : nil
 
+        let matchesOverlayRow = ui.overlayEntryId == entry.id
+            || (ui.overlayEntryId.map { entry.mergedEntryIds?.contains($0) == true } ?? false)
         return TranscriptRowPayload(
             entry: entry,
             agent: input.agentSnapshot,
@@ -3087,7 +3089,7 @@ private struct ChatSingleTranscriptRowView: View {
             vm: vm,
             http: controller.session.http,
             myReactorId: vm.myReactorId,
-            liftedHiddenTargetKey: ui.overlayEntryId == entry.id ? ui.liftedHiddenTargetKey : nil,
+            liftedHiddenTargetKey: matchesOverlayRow ? ui.liftedHiddenTargetKey : nil,
             actions: controller.rowActions
         )
     }
@@ -13919,7 +13921,8 @@ private struct ImageFanPile: View {
                             maxSize: 540,
                             fixedSize: CGSize(width: 200, height: 280),
                             gestureCoordinator: isTop ? gestureCoordinator : nil,
-                            liftedHiddenTargetKey: isTop ? liftedHiddenTargetKey : nil
+                            liftedHiddenTargetKey: isTop ? liftedHiddenTargetKey : nil,
+                            disableInternalTap: true
                         ) { img in
                             if isTop {
                                 onOpenImage(att, img)
@@ -14179,16 +14182,6 @@ private func generateVideoPosterThumbnail(url: URL, headers: [String: String]) a
     return await generateVideoPosterThumbnail(asset: asset)
 }
 
-private struct VideoPlayButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
-            .opacity(configuration.isPressed ? 0.92 : 1.0)
-            .environment(\.videoPlayPressed, configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}
-
 private struct VideoPlayPressedKey: EnvironmentKey {
     static let defaultValue: Bool = false
 }
@@ -14216,6 +14209,7 @@ private struct VideoAttachmentBubbleView: View {
     @State private var durationSeconds: Double? = nil
     @State private var showFullscreen = false
     @State private var streamSpec: (url: URL, headers: [String: String])? = nil
+    @State private var isPressed = false
 
     private var cacheKey: String {
         VideoThumbnailCache.cacheKey(
@@ -14244,18 +14238,32 @@ private struct VideoAttachmentBubbleView: View {
 
     var body: some View {
         let effectiveThumb = thumbnail ?? VideoThumbnailCache.shared.memoryImage(for: cacheKey)
-        Button {
+        VideoPosterCardBody(
+            thumbnail: effectiveThumb,
+            durationSeconds: durationSeconds ?? (att.durationMs.map { $0 / 1000.0 }),
+            aspectRatio: aspectRatio,
+            palette: palette
+        )
+        .scaleEffect(isPressed ? 0.94 : 1.0)
+        .opacity(isPressed ? 0.92 : 1.0)
+        .environment(\.videoPlayPressed, isPressed)
+        .animation(.easeOut(duration: 0.12), value: isPressed)
+        .overlay {
+            MediaTapOverlay(
+                coordinator: gestureCoordinator,
+                isEnabled: true,
+                onPressedChanged: { isPressed = $0 }
+            ) {
+                RokBotHaptics.lightClick()
+                showFullscreen = true
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
             RokBotHaptics.lightClick()
             showFullscreen = true
-        } label: {
-            VideoPosterCardBody(
-                thumbnail: effectiveThumb,
-                durationSeconds: durationSeconds ?? (att.durationMs.map { $0 / 1000.0 }),
-                aspectRatio: aspectRatio,
-                palette: palette
-            )
         }
-        .buttonStyle(VideoPlayButtonStyle())
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(palette.border, lineWidth: 1))
         .background {
@@ -15328,6 +15336,7 @@ private struct RemoteAttachmentImage: View {
     var fixedSize: CGSize? = nil
     var gestureCoordinator: ChatGestureCoordinator? = nil
     var liftedHiddenTargetKey: String? = nil
+    var disableInternalTap: Bool = false
     private var p: RokBotPalette { palette }
     let onOpenImage: (UIImage) -> Void
 
@@ -15375,42 +15384,58 @@ private struct RemoteAttachmentImage: View {
             ?? ChatAttachmentImageCache.shared.memoryBestImage(agentId: agentId, attachment: att, hostKey: hostKey)
         ZStack {
             if let displayImg = cachedHit {
-                Button {
-                    onOpenImage(displayImg)
-                } label: {
-                    Image(uiImage: displayImg)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: box.width, height: box.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(.plain)
+                Image(uiImage: displayImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: box.width, height: box.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction {
+                        onOpenImage(displayImg)
+                    }
             } else if loadFailed {
-                Button {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.system(size: 22))
+                        .foregroundStyle(p.textMuted)
+                    Text(L10n.t("图片不可用 · 点按重试", "Media unavailable · Tap to retry"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(p.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(12)
+                .frame(width: box.width, height: box.height)
+                .background(p.bgSurface2)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
                     RokBotHaptics.lightClick()
                     loadFailed = false
                     retryNonce += 1
-                } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "photo.badge.exclamationmark")
-                            .font(.system(size: 22))
-                            .foregroundStyle(p.textMuted)
-                        Text(L10n.t("图片不可用 · 点按重试", "Media unavailable · Tap to retry"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(p.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(12)
-                    .frame(width: box.width, height: box.height)
-                    .background(p.bgSurface2)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
             } else {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(p.bgSurface2)
                     .frame(width: box.width, height: box.height)
+            }
+        }
+        .overlay {
+            if !disableInternalTap && (cachedHit != nil || loadFailed) {
+                MediaTapOverlay(
+                    coordinator: gestureCoordinator,
+                    isEnabled: true
+                ) {
+                    if let displayImg = cachedHit {
+                        onOpenImage(displayImg)
+                    } else if loadFailed {
+                        RokBotHaptics.lightClick()
+                        loadFailed = false
+                        retryNonce += 1
+                    }
+                }
             }
         }
         .background {

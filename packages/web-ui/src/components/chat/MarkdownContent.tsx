@@ -3025,11 +3025,15 @@ const MdImgInner: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
         }}
         className={
           box
-            ? `my-2 block rounded-[12px] overflow-hidden border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 select-none ${
+            ? `my-2 block rounded-[12px] overflow-hidden border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40 cursor-zoom-in select-none ${
                 menuPos ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
               }`
-            : 'my-2 block select-none'
+            : 'my-2 block cursor-zoom-in select-none'
         }
+        onClick={() => {
+          if (longPress.consumeSuppressedClick()) return;
+          open();
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -3053,15 +3057,13 @@ const MdImgInner: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
           width={dims?.w}
           height={dims?.h}
           decoding="async"
+          draggable={false}
+          style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
           onLoad={(e) => handleReady(e.currentTarget)}
-          onClick={() => {
-            if (longPress.consumeSuppressedClick()) return;
-            open();
-          }}
           className={
             box
-              ? 'w-full h-full object-contain block cursor-zoom-in'
-              : `max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain cursor-zoom-in block ${
+              ? 'w-full h-full object-contain block pointer-events-none select-none'
+              : `max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain block pointer-events-none select-none ${
                   menuPos ? 'ring-2 ring-[var(--rok-blue-accent)]' : ''
                 }`
           }
