@@ -198,12 +198,13 @@ class HostEventStream(
                 return
             }
             expiredAuthToken = tokenUsed
-            authExpiredState.compareAndSet(false, true)
+            val becameExpired = authExpiredState.compareAndSet(false, true)
+            _connectionState.value = StreamConnectionState.DISCONNECTED
+            becameExpired
         }
         if (triggered) {
             _authExpired.tryEmit(Unit)
         }
-        _connectionState.value = StreamConnectionState.DISCONNECTED
         bumpEventsWake()
         bumpNotifWake()
         activeEventsCall?.cancel()
@@ -342,16 +343,24 @@ class HostEventStream(
         lastNotificationId = null
         lastEventsGatewayOrigin = null
         lastNotifGatewayOrigin = null
-        synchronized(authLock) {
+        forceGatewayRefresh = true
+        resetAttemptOnWake = true
+        evictConnectionPoolsAsync()
+        val (prevEventsCall, prevNotifCall) = synchronized(authLock) {
+            val prevEvents = activeEventsCall
+            val prevNotif = activeNotifCall
             authGeneration++
             expiredAuthToken = null
+            bumpEventsWake()
+            bumpNotifWake()
             authExpiredState.value = false
+            prevEvents to prevNotif
         }
         runCatching { Storage.setStringPref(context, PREF_LAST_NOTIF_ID, "") }
         synchronized(seenNotificationIdsLock) { seenNotificationIds.clear() }
         _diskPressure.value = null
-        triggerReconnect()
-        activeNotifCall?.cancel()
+        prevEventsCall?.cancel()
+        prevNotifCall?.cancel()
     }
 
     private suspend fun runEventsLoop() {
@@ -425,15 +434,6 @@ class HostEventStream(
             }
             lastEventsGatewayOrigin = gateway
 
-            if (authExpiredState.value || !isForeground || !started) {
-                attempt = 0
-                continue
-            }
-            _connectionState.value = if (shouldEmitReconnectingState(attempt)) {
-                StreamConnectionState.RECONNECTING
-            } else {
-                StreamConnectionState.CONNECTING
-            }
             val connectedAtMs = System.currentTimeMillis()
             var streamFailed = false
             var isAuthError = false
@@ -449,10 +449,21 @@ class HostEventStream(
             lastEventId?.let { reqBuilder.header("Last-Event-ID", it) }
 
             val call = sseClient.newCall(reqBuilder.build())
-            activeEventsCall = call
-            if (!isForeground || !started) {
+            val canStartCall = synchronized(authLock) {
+                if (authExpiredState.value || requestAuthGen != authGeneration || !isForeground || !started) {
+                    false
+                } else {
+                    activeEventsCall = call
+                    _connectionState.value = if (shouldEmitReconnectingState(attempt)) {
+                        StreamConnectionState.RECONNECTING
+                    } else {
+                        StreamConnectionState.CONNECTING
+                    }
+                    true
+                }
+            }
+            if (!canStartCall) {
                 call.cancel()
-                if (activeEventsCall === call) activeEventsCall = null
                 attempt = 0
                 continue
             }
@@ -629,10 +640,17 @@ class HostEventStream(
             lastNotificationId?.let { reqBuilder.header("Last-Event-ID", it) }
 
             val call = sseClient.newCall(reqBuilder.build())
-            activeNotifCall = call
-            if (!isForeground || !started) {
+            val canStartCall = synchronized(authLock) {
+                if (authExpiredState.value || requestAuthGen != authGeneration || !isForeground || !started) {
+                    false
+                } else {
+                    activeNotifCall = call
+                    true
+                }
+            }
+            if (!canStartCall) {
                 call.cancel()
-                if (activeNotifCall === call) activeNotifCall = null
+                attempt = 0
                 continue
             }
             val connectedAtMs = System.currentTimeMillis()

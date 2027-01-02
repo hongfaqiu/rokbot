@@ -48,6 +48,8 @@ import java.io.File
 import java.io.IOException
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -482,12 +484,14 @@ class Wave50AndroidHardeningAndPerfTest {
         val eventsHits = AtomicInteger(0)
         val notifHits = AtomicInteger(0)
         val allowAuthorized = java.util.concurrent.atomic.AtomicBoolean(false)
+        val firstEvents401 = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 return when (request.path) {
                     "/events" -> {
                         eventsHits.incrementAndGet()
                         if (!allowAuthorized.get()) {
+                            firstEvents401.countDown()
                             MockResponse().setResponseCode(401).setBody("""{"error":"Unauthorized"}""")
                         } else {
                             MockResponse()
@@ -499,6 +503,7 @@ class Wave50AndroidHardeningAndPerfTest {
                     "/notifications/events" -> {
                         notifHits.incrementAndGet()
                         if (!allowAuthorized.get()) {
+                            firstEvents401.await(2, TimeUnit.SECONDS)
                             MockResponse().setResponseCode(401)
                         } else {
                             MockResponse()
@@ -555,6 +560,7 @@ class Wave50AndroidHardeningAndPerfTest {
             assertFalse("resetSession should clear authExpired pause", stream.isAuthExpiredPaused())
             assertTrue("Expected reconnect after resetSession", eventsHits.get() >= 2)
         } finally {
+            firstEvents401.countDown()
             repo.closeAndAwait()
             db.close()
             server.shutdown()
