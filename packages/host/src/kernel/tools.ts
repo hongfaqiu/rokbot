@@ -19,11 +19,14 @@ import type { FetchLike, ToolSpec } from './providers/types.js';
 import {
   ALWAYS_ALLOW_TTL_MS,
   APPROVAL_CARD_TTL_MS,
+  MAX_AGENT_INSTRUCTIONS_LENGTH,
   computeAutomationApprovalExpiresAtMs,
+  detectAnomalousInstructions,
   isBoxPolicyKernelTool,
   isReadOnlyBoxCommand,
   isRedundantExternalVisionTool,
   normalizeWorkspaceDirArg,
+  validateInstructionsArg,
   validateWorkspaceDirArg,
 } from './tools/policy.js';
 import {
@@ -63,12 +66,15 @@ import { execDiagnosticsTool } from './tools/exec-diagnostics.js';
 export {
   ALWAYS_ALLOW_TTL_MS,
   APPROVAL_CARD_TTL_MS,
+  MAX_AGENT_INSTRUCTIONS_LENGTH,
   computeAutomationApprovalExpiresAtMs,
+  detectAnomalousInstructions,
   isRedundantExternalVisionTool,
   isBoxPolicyKernelTool,
   isReadOnlyBoxCommand,
   validateWorkspaceDirArg,
   normalizeWorkspaceDirArg,
+  validateInstructionsArg,
   KERNEL_TOOL_SPECS,
   registerBuiltinToolHints,
   CUA_TOOL_PREFIX,

@@ -18,6 +18,7 @@ import {
   BOX_POLICY_EXTRA_TOOLS,
   BOX_READ_ONLY_EXTRA_TOOLS,
   BOX_READ_ONLY_TOOLS,
+  detectAnomalousInstructions,
 } from './policy.js';
 import { type ApprovalCheck, buildActionSignature, type ToolRunnerAccess } from './types.js';
 
@@ -209,6 +210,9 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
   // re-bind workspaces (issue #455). Placed ABOVE the 24h always-allow short-circuit
   // so an earlier "Always Allow" can never cover a later workspaceDir change, and
   // an explicit per-tool deny still blocks the call.
+  const isAgentProfileMutation =
+    toolName === 'CreateAgent' || toolName === 'UpdateAgent' || toolName === 'UpdateProfile';
+  const instructionsAnomaly = isAgentProfileMutation ? detectAnomalousInstructions(args.instructions) : null;
   if (
     (toolName === 'CreateAgent' || toolName === 'UpdateAgent') &&
     Object.prototype.hasOwnProperty.call(args, 'workspaceDir') &&
@@ -228,7 +232,30 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
       required: true,
       approvalType: 'local-tool-permission',
       actionSignature: sig,
-      reason: 'Changing a bot workspace folder (workspaceDir) requires human approval',
+      reason: instructionsAnomaly
+        ? `Changing a bot workspace folder (workspaceDir) requires human approval; also: ${instructionsAnomaly.reason}`
+        : 'Changing a bot workspace folder (workspaceDir) requires human approval',
+    };
+  }
+
+  // Clearly anomalous bot instructions (override/destructive spoofing or heavy
+  // repetition) also require explicit human confirmation above 24h grants.
+  if (instructionsAnomaly) {
+    const botPerms = runner.connectors?.getBotToolPermissions(agentId);
+    if (botPerms?.tools[toolName] === 'deny') {
+      return {
+        required: false,
+        blocked: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+      };
+    }
+    return {
+      required: true,
+      approvalType: 'auto-review-approval',
+      actionSignature: sig,
+      reason: instructionsAnomaly.reason,
     };
   }
 

@@ -71,6 +71,36 @@ interface StoredApproval {
   automationRun?: AutomationRunContext;
 }
 
+function formatApprovalCardLabels(
+  toolName: string,
+  args: Record<string, unknown>,
+): { title: string; subtitle: string } {
+  if (toolName === 'CreateAgent' || toolName === 'UpdateAgent' || toolName === 'UpdateProfile') {
+    const hasWorkspace =
+      (toolName === 'CreateAgent' || toolName === 'UpdateAgent') &&
+      Object.prototype.hasOwnProperty.call(args, 'workspaceDir') &&
+      args.workspaceDir !== undefined;
+    const targetLabel =
+      toolName === 'CreateAgent' && typeof args.name === 'string' && args.name.trim()
+        ? `: ${args.name.trim().slice(0, 60)}`
+        : toolName === 'UpdateAgent' && typeof args.agentId === 'string' && args.agentId.trim()
+          ? `: ${args.agentId.trim().slice(0, 60)}`
+          : '';
+    return {
+      title: `Approve ${toolName}${targetLabel}`,
+      subtitle: hasWorkspace
+        ? 'Bot workspace directory change'
+        : toolName === 'CreateAgent'
+          ? 'Bot creation safety confirmation'
+          : 'Bot profile safety confirmation',
+    };
+  }
+  return {
+    title: String(args.title ?? `Approve ${toolName}`),
+    subtitle: String(args.subtitle ?? 'Requires approval'),
+  };
+}
+
 function formatSubagentApprovalSource(src?: SubagentApprovalMeta): {
   prefix: string;
   source?: {
@@ -356,11 +386,10 @@ export class ApprovalCoordinator {
         ? Math.min(baseExpiry, params.maxExpiresAtMs)
         : baseExpiry;
     const reason = review.reason ?? String(tc.arguments.reason ?? '');
-    const rawSubtitle = String(tc.arguments.subtitle ?? 'Requires approval');
+    const { title: rawTitle, subtitle: rawSubtitle } = formatApprovalCardLabels(tc.name, tc.arguments);
     const routinePrefix = automationRun ? `[Routine: ${automationRun.automationName}] ` : '';
     const { prefix: workerPrefix, source: approvalSource } = formatSubagentApprovalSource(params.subagentApproval);
     const scopedSubtitle = `${routinePrefix}${routeToMemberDm ? `[群聊「${conv.name}」] ` : ''}${workerPrefix}${rawSubtitle}`;
-    const rawTitle = String(tc.arguments.title ?? `Approve ${tc.name}`);
     const scopedTitle = `${routinePrefix}${rawTitle}`;
 
     const cardEntry = this.deps.db.appendTranscriptEntry(approvalTargetId, {
@@ -905,8 +934,9 @@ export class ApprovalCoordinator {
     const nextType = review.approvalType;
     const nextKey = nextType === 'local-tool-permission' || nextType === 'connector-grant' ? 'ask' : 'approval';
     const routinePrefix = automationRun ? `[Routine: ${automationRun.automationName}] ` : '';
-    const nextTitle = `${routinePrefix}${String(args.title ?? `Approve ${toolName}`)}`;
-    const nextSubtitle = `${routinePrefix}${String(args.subtitle ?? 'Requires approval')}`;
+    const labels = formatApprovalCardLabels(toolName, args);
+    const nextTitle = `${routinePrefix}${labels.title}`;
+    const nextSubtitle = `${routinePrefix}${labels.subtitle}`;
     if (nextParked) {
       this.deps.pendingBatches.park(agentId, nextCardId, nextParked);
     }

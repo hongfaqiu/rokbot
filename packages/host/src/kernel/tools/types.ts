@@ -353,7 +353,14 @@ export interface ToolRunnerHooks {
     avatarColor?: string;
     avatarStyle?: string;
     kickstart?: boolean;
-  }) => { ok: boolean; agent?: Record<string, unknown>; error?: string; workspaceDir?: string | null };
+  }) => {
+    ok: boolean;
+    agent?: Record<string, unknown>;
+    error?: string;
+    duplicateOf?: string;
+    workspaceDir?: string | null;
+    warnings?: string[];
+  };
   updateAgentFn?: (params: {
     userId: string;
     callerAgentId?: string;
@@ -371,7 +378,13 @@ export interface ToolRunnerHooks {
     voiceLanguage?: string;
     notifyOnUpdatesEnabled?: boolean;
     isHiddenFromSidebar?: boolean;
-  }) => { ok: boolean; agent?: Record<string, unknown>; error?: string; workspaceDir?: string | null };
+  }) => {
+    ok: boolean;
+    agent?: Record<string, unknown>;
+    error?: string;
+    workspaceDir?: string | null;
+    warnings?: string[];
+  };
   deleteAgentFn?: (params: {
     userId: string;
     agentId: string;

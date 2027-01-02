@@ -479,7 +479,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'CreateAgent',
     readOnlyHint: false,
     description:
-      'Create a new teammate bot in RokBot for the user. Use this directly whenever the user asks to create a new bot/assistant in their workspace.',
+      'Create a new teammate bot in RokBot for the user. Before calling, present the drafted bot(s) (name, title/description, instructions, and any workspaceDir) to the user and wait for confirmation (when creating multiple bots, present all drafts together in one message for a single confirmation). If a bot with the same name already exists, use UpdateAgent or choose a different name. Omit workspaceDir unless the user explicitly asks for a dedicated working directory.',
     parameters: {
       type: 'object',
       properties: {
@@ -493,7 +493,8 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         kickstart: { type: 'boolean', description: 'Whether to start the new bot onboarding welcome turn automatically.' },
         workspaceDir: {
           type: 'string',
-          description: 'Optional absolute working directory for the new bot (admin-owned bots only; must be inside the host workspace or allowed extra roots). Pass null/empty to leave it unset.',
+          description:
+            'Optional absolute working directory for the new bot (admin-owned bots only; must be inside the host workspace or allowed extra roots). Omit by default; only pass when the user explicitly requests a dedicated working directory (requires human approval).',
         },
       },
       required: ['name'],
@@ -528,7 +529,8 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'DeleteAgent',
     readOnlyHint: false,
-    description: 'Delete a non-primary bot owned by the current user. Refuses deleting the primary "main" bot.',
+    description:
+      'Delete a non-primary bot owned by the current user. Refuses deleting the primary "main" bot. Deletion is irreversible and removes the bot and its history; confirm with the user first.',
     parameters: {
       type: 'object',
       properties: {
