@@ -41,6 +41,17 @@
       <div class="cl-list">
         <article class="cl-card">
           <div class="cl-head">
+            <span class="cl-ver">Desktop / Web / Host / Android v0.3.16 · iOS v0.3.0 (Build 74) · Cloud Box v0.3.16</span>
+            <span class="cl-date">2027-01-02</span>
+          </div>
+          <ul>
+            <li><strong>三层富卡片体系、内置 Oasis 与自诊断系统上线（#816、#819、#830）</strong>：Web、iOS 与 Android 全面支持通用模块化卡片（<code>summary</code> / <code>comparison</code> / <code>steps</code> / <code>callout</code> / <code>bento</code>）、严格清洗的 Shadow DOM HTML 卡片、Oasis 2× PNG 快照交互卡片及 VMPrint 文档封面卡片；<code>@rokbot/host</code> 默认内置 <code>@oasiswww/browser</code> 替代独立 <code>@vmprint/*</code>；上线服务端授权自诊断工具、真实 Turn 延迟与缓存读写归因、<code>bench:production</code>、分级告警与后台调度器。</li>
+            <li><strong>实时输入建议解耦、连续历史分页与媒体长按修复（#818、#820、#833）</strong>：Host 与 Android 将实时输入建议与行内补全通过受控调度器与主轮次忙碌状态解耦；恢复 Web、Android、iOS 与 Host 的连续历史分页、错误重试入口与缓存打开游标保留；修复三端图片/视频长按与手势竞争问题。</li>
+            <li><strong>Host 调度、记忆稳定性、模型上下文与客户端加固（#812、#815、#817、#821、#824、#827、#829、#831、#834、#836、#838）</strong>：消除自动转交重复回复并将 Worker 审批等待收敛至任务截止时间与卡片 TTL；锚定唤醒抑制并禁止 Dream 空回复提交成功游标；修复 <code>memory-extractor</code> 在飞 Promise 泄漏；Antigravity RPC 走配对桌面隧道并修复 WebView <code>fetch(Request)</code> 与 WS <code>1005</code> 异常；精准解析模型别名上下文窗口（不再错误回落 128K）；加固 <code>CreateAgent</code> 防重与指令校验，并修复 Android 窄屏工作台工具栏溢出与两项已复现崩溃路径（#797 仍保持开放跟进）。</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
             <span class="cl-ver">Desktop / Web / Host / Android v0.3.15 · iOS v0.3.0 (Build 73) · Cloud Box v0.3.15</span>
             <span class="cl-date">2027-01-02</span>
           </div>

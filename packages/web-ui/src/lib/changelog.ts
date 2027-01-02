@@ -19,6 +19,32 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.16',
+    date: '2027-01-02',
+    highlightsZh: [
+      '三层富卡片体系、内置 Oasis 与自诊断系统上线（#816、#819、#830）：Protocol/Host/Web/iOS/Android 全面支持通用模块化卡片（summary/comparison/steps/callout/bento）、Shadow DOM 静态 HTML 卡片、Oasis 2× PNG 快照交互卡片及 VMPrint 文档封面卡片；@rokbot/host 默认内置 @oasiswww/browser 替代独立 @vmprint/*；上线受控自诊断工具与服务端授权、真实 Turn 延迟与缓存读写归因、bench:production、分级告警与后台调度器。',
+      '实时输入建议解耦、历史分页与媒体长按修复（#818、#820、#833）：实时输入建议与行内补全通过专用并发/队列调度器与主轮次忙碌状态解耦；恢复 Web/Android/iOS/Host 连续历史分页、断网重试与缓存打开游标保留；修复三端图片/视频长按与手势竞争问题。',
+      'Host 调度、记忆稳定性、模型上下文与客户端加固（#812、#815、#817、#821、#824、#827、#829、#831、#834、#836、#838）：修复自动转交重复回复与 Worker 审批超时、锚定唤醒抑制与 Dream 空回复游标提交、memory-extractor 在飞互斥泄漏、Antigravity 隧道 RPC 与 WebView 请求/WS 1005 崩溃、模型别名上下文窗口精确解析（不再错误回落 128K）、CreateAgent 防重与指令校验，以及 Android 窄屏工作台工具栏与两项复现崩溃路径加固（#797 仍开放跟进）。',
+    ],
+    highlightsEn: [
+      '3-Layer Rich Cards, Built-In Oasis & Self-Diagnostics (#816, #819, #830): Ships universal modular SDUI cards (summary, comparison, steps, callout, bento), sanitized Shadow DOM HTML cards, Oasis 2x PNG snapshot interactive cards, and VMPrint document cover cards across Protocol, Host, Web, iOS, and Android; bundles @oasiswww/browser in @rokbot/host by default replacing standalone @vmprint/*; adds server-granted diagnostic tools, real turn latency and cache read/write telemetry, bench:production, alert engine, and background scheduler.',
+      'Decoupled Live Typing Suggestions, Continuous Pagination & Media Long-Press (#818, #820, #833): Decouples live typing suggestions and inline completion from busy main turns via a bounded sidecar scheduler; restores continuous chat history pagination, retry controls, and cursor preservation across Host, Web, Android, and iOS; fixes image/video long-press gesture conflicts across chat clients.',
+      'Host Orchestration, Memory, Context Windows & Client Hardening (#812, #815, #817, #821, #824, #827, #829, #831, #834, #836, #838): Eliminates duplicate auto-handoff replies and bounds worker approval wait by deadline/card TTL, anchors wake suppression and stops committing empty Dream cursors, fixes memory-extractor in-flight promise leaks, routes Antigravity RPCs through paired desktop tunnels and fixes WebView Request/WS 1005 failures, resolves model context windows accurately from aliases/catalogs without 128K fallback, hardens CreateAgent duplicate/instruction validation, and fixes Android workbench narrow toolbar overflow plus two reproduced crash paths (Refs #797, which remains open).',
+    ],
+    items: [
+      {
+        zh: '上线三层富卡片（SDUI 通用卡片、Shadow DOM HTML、Oasis 快照与 VMPrint 文档卡）及 StageWaterfallChart / DiagnosticsTrendChart 自诊断趋势视图（#816、#830）。',
+        en: 'Adds 3-layer rich cards (universal SDUI cards, Shadow DOM HTML, Oasis snapshots, and VMPrint document cards) plus StageWaterfallChart and DiagnosticsTrendChart views (#816, #830).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '恢复连续历史分页与顶部重试入口并保留缓存游标；修复图片/视频长按菜单被原生拖拽/合成 mousedown 吞掉；Desktop 修复 Antigravity 隧道 WS 关闭码 1005 异常（#817、#818、#820）。',
+        en: 'Restores continuous history pagination with retry controls and cursor preservation, fixes touch/mouse media long-press menus, and sanitizes Antigravity tunnel WS close code 1005 on Desktop (#817, #818, #820).',
+        platforms: ['desktop', 'web'],
+      },
+    ],
+  },
+  {
     version: '0.3.15',
     date: '2027-01-02',
     highlightsZh: [

@@ -41,6 +41,17 @@
       <div class="cl-list">
         <article class="cl-card">
           <div class="cl-head">
+            <span class="cl-ver">Desktop / Web / Host / Android v0.3.16 · iOS v0.3.0 (Build 74) · Cloud Box v0.3.16</span>
+            <span class="cl-date">2027-01-02</span>
+          </div>
+          <ul>
+            <li><strong>3-Layer Rich Cards, Built-In Oasis &amp; Self-Diagnostics (#816, #819, #830)</strong>: Ships universal modular SDUI cards (<code>summary</code>, <code>comparison</code>, <code>steps</code>, <code>callout</code>, <code>bento</code>), sanitized Shadow DOM HTML cards, Oasis 2× PNG snapshot interactive cards, and VMPrint document cover cards across Web, iOS, and Android; bundles <code>@oasiswww/browser</code> in <code>@rokbot/host</code> by default replacing standalone <code>@vmprint/*</code>; adds server-granted diagnostic tools, real turn latency and cache read/write attribution, <code>bench:production</code>, alert engine, and background scheduler.</li>
+            <li><strong>Decoupled Live Typing Suggestions, Continuous Pagination &amp; Media Long-Press (#818, #820, #833)</strong>: Decouples live typing suggestions and inline completion from busy main turns across Host and Android via a bounded sidecar scheduler; restores continuous chat history pagination, retry UI, and cursor preservation across Host, Web, Android, and iOS; fixes image/video long-press gesture conflicts across chat clients.</li>
+            <li><strong>Host Orchestration, Memory, Context Windows &amp; Client Hardening (#812, #815, #817, #821, #824, #827, #829, #831, #834, #836, #838)</strong>: Eliminates duplicate auto-handoff replies and bounds worker approval wait by deadline/card TTL; anchors wake suppression and stops committing empty Dream cursors; fixes <code>memory-extractor</code> in-flight promise leaks; routes Antigravity RPCs through paired desktop tunnels and fixes WebView <code>fetch(Request)</code> and WS <code>1005</code> errors; resolves model context windows accurately from aliases/catalogs without 128K fallback; hardens <code>CreateAgent</code> duplicate/instruction validation; and fixes Android workbench narrow toolbar overflow plus two reproduced crash paths (Refs #797, which remains open).</li>
+          </ul>
+        </article>
+        <article class="cl-card">
+          <div class="cl-head">
             <span class="cl-ver">Desktop / Web / Host / Android v0.3.15 · iOS v0.3.0 (Build 73) · Cloud Box v0.3.15</span>
             <span class="cl-date">2027-01-02</span>
           </div>
