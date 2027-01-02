@@ -566,6 +566,8 @@ export interface ToolExecOpts {
   approvalExpiredFallback?: boolean;
   /** Active model candidate info from the current LLM step (used by no-self-review checks). */
   activeModel?: { providerId: string; model: string; profileId?: string };
+  /** Active routing scenario key for this turn/step (e.g. 'chat', 'subagent', 'automation'). */
+  scenario?: string;
   signal?: AbortSignal;
   /** Optional signal to promote a running foreground shell command to background early (e.g. on user interjection). */
   promoteSignal?: AbortSignal;

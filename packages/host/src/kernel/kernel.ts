@@ -12,6 +12,8 @@ import {
 } from '../storage/db.js';
 import type { LiveWorkerSummary } from '../storage/repos/context.js';
 import { uuid } from '../util/ids.js';
+import { resolveHostVersion } from '../util/host-version.js';
+import { DiagnosticScheduler } from './diagnostics/scheduler.js';
 import { CompactionHistory } from './compaction-history.js';
 import { TurnLifecycle, type TurnGeneration } from './turn-lifecycle.js';
 import { promptAcceptanceStatus, type SendPromptInput } from './prompt-admission.js';
@@ -202,6 +204,8 @@ export class AgentKernel {
   readonly memoryScheduler: MemoryLifecycleScheduler;
   readonly fsGuard: FileObservationGuard;
   readonly idleCompaction: IdleCompactionScheduler;
+  readonly diagnosticScheduler: DiagnosticScheduler;
+  readonly hostVersion: string;
   readonly modelObserver: ModelObservationRecorder;
   readonly tracer: SpanCollector;
   readonly workerResourceLock = new WorkerResourceLock();
@@ -219,7 +223,9 @@ export class AgentKernel {
     private readonly attachments?: AttachmentReader,
     private readonly webhookFetchImpl?: FetchLike,
     private readonly push?: PushDispatcher,
+    kernelOpts?: { hostVersion?: string },
   ) {
+    this.hostVersion = resolveHostVersion(kernelOpts?.hostVersion);
     this.prompts = new PromptAssembler(db);
     this.summarizer = new SummarizationOrchestrator(id => db.getAgentRecord(id)?.isGroup === true);
     this.pendingBatches = new PendingToolBatchStore();
@@ -286,6 +292,12 @@ export class AgentKernel {
     this.backgroundJobs = backgroundJobs;
     this.backgroundWatchdog = backgroundWatchdog;
     this.backgroundWakeups = backgroundWakeups;
+    this.diagnosticScheduler = new DiagnosticScheduler(db, {
+      hostVersion: this.hostVersion,
+      onGrantsExpired: (agentIds) => {
+        for (const id of agentIds) this.tools.invalidateToolLookup(id);
+      },
+    });
     this.compactor = new AutoCompactionController(db, bus, this.summarizer);
     this.subagents = new SubagentRuntime({
       db,
@@ -614,6 +626,7 @@ export class AgentKernel {
     this.idleCompaction.stop();
     this.memoryScheduler.stop();
     this.memoryExtractor.stop();
+    this.diagnosticScheduler.stop();
     this.pendingWorkLedger.shuttingDown = true;
     for (const timer of this.goalContinuationTimers.values()) {
       clearTimeout(timer);
@@ -998,6 +1011,7 @@ export class AgentKernel {
       summarizer: turnSummarizer, backgroundJobs: this.backgroundJobs, contextCacheTracker: this.contextCacheTracker,
       lastObservedContext: this.lastObservedContext, lastRequestFingerprints: this.lastRequestFingerprints,
       tracer: this.tracer, modelObserver: this.modelObserver, isAgentGoneForeignKeyError,
+      hostVersion: this.hostVersion,
       isAgentAlive: (id) => this.isAgentAlive(id),
       isDemoLlmMode: () => this.isDemoLlmMode(),
       getSentPrefixState: (key) => this.getSentPrefixState(key),

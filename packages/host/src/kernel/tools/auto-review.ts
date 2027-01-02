@@ -11,6 +11,7 @@ import { resolveLocalToolPermission } from '../../storage/db.js';
 import { uuid } from '../../util/ids.js';
 import { hasSafetyConfirmationRequest, isReadOnlyComputerDriverArgs } from '../computer-tools.js';
 import { READ_ONLY_CONCURRENT_TOOLS } from '../engine/tool-framework.js';
+import { authorizeDiagnosticToolCall, isDiagnosticToolName } from '../diagnostics/grants.js';
 import {
   ALWAYS_ALLOW_TTL_MS,
   BOX_MUTATING_TOOLS,
@@ -253,6 +254,38 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
       actionSignature: sig,
       reason: typeof args.reason === 'string' ? args.reason : undefined,
     };
+  }
+
+  if (isDiagnosticToolName(toolName)) {
+    const botPerms = runner.connectors?.getBotToolPermissions(agentId);
+    if (botPerms?.tools[toolName] === 'deny') {
+      return {
+        required: false,
+        blocked: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+      };
+    }
+    const diagDecision = authorizeDiagnosticToolCall(runner.db, {
+      agentId,
+      userId,
+      toolName,
+      requestedAgentId: typeof args.agentId === 'string' ? args.agentId : undefined,
+      requestedUserId: typeof args.userId === 'string' ? args.userId : undefined,
+      requestedScenario: typeof args.scenario === 'string' ? args.scenario : undefined,
+      audit: false,
+    });
+    if (!diagDecision.allowed) {
+      return {
+        required: false,
+        blocked: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: diagDecision.reason,
+      };
+    }
+    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
   }
 
   if (runner.isCuaToolName(toolName)) {

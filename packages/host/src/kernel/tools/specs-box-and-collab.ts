@@ -791,6 +791,47 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
       properties: {},
     },
   },
+  {
+    name: 'DiagnoseUsage',
+    readOnlyHint: true,
+    description:
+      'Read-only aggregated usage diagnostic for THIS bot, owner user, and authorized scenario(s). Requires an active admin diagnostic grant; never exposes raw rows, other bots/users, prompts, or secrets.',
+    parameters: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', enum: ['today', '7d', '30d', 'all'] },
+        scenario: { type: 'string', description: 'Optional scenario filter within authorized grant scope.' },
+        timeZone: { type: 'string', description: 'Optional IANA timezone.' },
+      },
+    },
+  },
+  {
+    name: 'DiagnoseLatencyAndCache',
+    readOnlyHint: true,
+    description:
+      'Read-only aggregated turn/request latency (First event, first visible text, TTFT, stage timings), cache hit coverage, block fingerprints, and prefix change attribution (facts vs hypotheses) isolated to THIS bot, owner user, and authorized scenario(s).',
+    parameters: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', enum: ['today', '7d', '30d', 'all'] },
+        scenario: { type: 'string', description: 'Optional scenario filter within authorized grant scope.' },
+        limit: { type: 'number', description: 'Max recent sanitized turn summaries (1..50).' },
+      },
+    },
+  },
+  {
+    name: 'DiagnoseSystemHealth',
+    readOnlyHint: true,
+    description:
+      'Read-only plugin/connector health summary, stratified error counts, active anomaly alerts, and local diagnostic reports isolated to THIS bot, owner user, and authorized scenario(s).',
+    parameters: {
+      type: 'object',
+      properties: {
+        range: { type: 'string', enum: ['today', '7d', '30d'] },
+        scenario: { type: 'string' },
+      },
+    },
+  },
   // Precision code/file tools on the cloud computer (box)
   {
     name: 'box_edit_file',
