@@ -414,6 +414,23 @@ class ChatRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = HostEventDecoder.json
 
+    internal suspend fun closeAndAwait() {
+        eventStream.stopAndAwait()
+        scope.coroutineContext[Job]?.cancelAndJoin()
+    }
+
+    internal fun closeBlockingForTest(timeoutMs: Long = 5_000L) {
+        runBlocking {
+            val completed = withTimeoutOrNull(timeoutMs) {
+                closeAndAwait()
+                true
+            } ?: false
+            if (!completed) {
+                throw IllegalStateException("ChatRepository.closeBlockingForTest timed out after ${timeoutMs}ms")
+            }
+        }
+    }
+
     @Volatile
     private var currentHostId: String = "default"
     private val sessionEpoch = AtomicLong(0L)
